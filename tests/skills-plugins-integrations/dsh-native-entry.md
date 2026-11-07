@@ -27,7 +27,7 @@
 ## Automated Checks
 
 ```bash
-pnpm exec vitest run src/server/dshBridge.test.ts src/server/authSetup.test.ts src/cache/serviceWorker.test.ts
+pnpm exec vitest run src/server/dshConnection.test.ts src/server/dshBridge.test.ts src/server/authSetup.test.ts src/cache/serviceWorker.test.ts
 pnpm exec vitest run src/composables/workspaceNavigation.test.ts
 node scripts/test-dsh-workspace.cjs
 node scripts/test-workspace-header.cjs
@@ -39,7 +39,7 @@ node -e "process.argv = ['node', 'codexapp', '--help']; require('./dist-cli/inde
 ## Performance Audit
 
 - The bridge is idle until explicitly entered. It starts no DSH process and performs no periodic status polling.
-- Internal authorization is shared across simultaneous asset requests and cached until expiry or a backend 401. Journal reads occur only for a new authorization, with a 5-second timeout, a last-entry query, and a 32 KiB output cap.
+- Internal authorization is shared across simultaneous asset requests and cached until expiry or a backend 401. Journal reads occur only for a new authorization, with a 5-second timeout and 32 KiB output cap. Query the latest matching launch URL in reverse order, trying the user unit before the system unit; do not limit the journal to its final entry before filtering.
 - HTTP uploads/downloads and WebSockets are piped with backpressure. The bridge never buffers a whole image, file or plugin bundle; there is no new conversation cache or history scan.
 - Measure the original UI's request/byte counts, authorization/status counts and mount timing. Check a Codex-only mount makes zero DSH requests and leaving DSH closes its sockets. Record observations under `output/playwright/dsh-entry-*`; distinguish loopback browser checks from physical APK/public-network checks.
 - The native-only workspace bundle is 4.83 kB / 2.29 kB gzip, down from the prior ACP workspace's 26.36 kB / 9.82 kB gzip. Shared layout/header code is a separate 4.28 kB / 1.95 kB gzip chunk. DSH no longer imports the remote composer, Android attachment bridge or conversation renderer; the native application's own resources remain its largest load cost.
@@ -146,6 +146,10 @@ retains the sidebar toggle. Screenshots are `output/playwright/dsh-embedded-{320
 After the frontend build and 5900 restart, the deployed `http://127.0.0.1:5900/#/dsh`
 passed the 375x812 drawer/layout check; evidence is `output/playwright/dsh-mobile-production-results.json`
 and `output/playwright/dsh-mobile-production-375-light.png`. PSH was not restarted.
+The deployment restart also exposed a startup-token lookup failure: a forward `--lines=1`
+journal query returned no matching URL on this host. The reverse token-specific query
+restored the connection without restarting PSH. All 12 connection/bridge cases, the server
+typecheck, CLI build and public CommonJS `--help` smoke check passed before redeployment.
 
 Verified with the frontend build, both browser scripts and the deployed StarBridge HTTPS page
 at 375x812. Production measured header/frame top 45 px and tool/More controls 44 px; screenshot:
