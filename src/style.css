@@ -2331,6 +2331,9 @@
 .dsh-header-actions .agent-more-menu button:hover,.dsh-header-actions .agent-more-menu a:hover { background:#f4f4f5; }
 .dsh-native-workspace .content-header.has-center .content-title { display:none; }
 .agent-workspace.dsh-native-workspace .content-header.has-center { min-height:45px; padding-top:env(safe-area-inset-top,0px); padding-bottom:0; row-gap:0; }
+/* Android's native shell already places its WebView below the system bar.
+   Applying the WebView safe-area inset again leaves a second blank strip. */
+.agent-workspace.dsh-native-workspace.is-native-android .content-header.has-center { padding-top:0; }
 .dsh-panel.is-embedded .dsh-loading { inset:0 0 auto; }
 :root.dark .dsh-native-workspace .content-header { border-color:#303139; }
 :root.dark .dsh-header-actions .agent-more-menu button:hover,:root.dark .dsh-header-actions .agent-more-menu a:hover { background:#27272a; }

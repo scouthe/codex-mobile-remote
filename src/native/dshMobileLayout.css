@@ -1,0 +1,68 @@
+/* Applies only to the original DSH document embedded by Codex Remote.
+   Use DSH's public slot/data attributes rather than its hashed CSS classes. */
+@media (max-width: 767px) {
+  [data-codex-dsh-frame] {
+    grid-template-columns: 0 minmax(0, 1fr) 0 !important;
+  }
+
+  [data-codex-dsh-frame] > [data-dsh-center-col] { grid-column: 2; grid-row: 1; }
+  [data-codex-dsh-frame] > [data-rightbar-col] { grid-column: 3; grid-row: 1; }
+
+  [data-codex-dsh-sidebar] {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 41;
+    width: min(280px, 85vw);
+    height: 100%;
+    box-shadow: 8px 0 24px #0003;
+  }
+
+  [data-codex-dsh-sidebar] > [data-slot="sidebar"] > * {
+    width: 100% !important;
+  }
+
+  [data-sidebar-collapsed] > [data-codex-dsh-sidebar] {
+    display: none;
+  }
+
+  [data-codex-dsh-backdrop] {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 40;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: #0005;
+  }
+
+  [data-sidebar-collapsed] > [data-codex-dsh-backdrop],
+  [data-codex-dsh-frame] > [data-side="sidebar"] {
+    display: none;
+  }
+
+  [data-codex-dsh-frame] [data-slot="conversation.composer.bar"] > * {
+    box-sizing: border-box;
+    padding-inline: 8px;
+  }
+
+  [data-composer-card] {
+    gap: 6px;
+    padding-top: 6px;
+  }
+
+  [data-codex-dsh-frame] [data-composer-card] [data-composer-input] {
+    min-height: 36px;
+  }
+
+  [data-input-scroll] {
+    max-height: min(160px, 28dvh);
+  }
+}
+
+/* The backdrop is an embedding control, never part of desktop DSH. */
+@media (min-width: 768px) {
+  [data-codex-dsh-backdrop] { display: none; }
+}
