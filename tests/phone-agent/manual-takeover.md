@@ -24,6 +24,8 @@
 12. With the existing login gate enabled, request the control/stream paths as an unauthenticated external host. Expect the same login requirement as the rest of the application, with no video or device data.
 13. **Scrolling cadence and live catch-up:** On a 60 Hz or faster client, take over a phone displaying the Settings list. Warm up with one up/down pair, then alternate 12 vertical swipes of 850 ms each. Count video frames with `requestVideoFrameCallback` and check `getVideoPlaybackQuality()` before and after the measured interval. Expect smooth motion beyond the former 30 fps cap on capable hardware, no repeated seeking, and bounded playback history. A still screen can stop producing frames; verify the next swipe still plays. End takeover, return to the original screen and restore the prior display power state.
 
+14. **Fullscreen manual control:** With a connected phone and live takeover, click **全屏** next to the live badge. Check 375×812, 768×1024 and 1440×1000 in both themes, plus 812×375 landscape. The entire phone should fit above the compact control row without stretching or cropping. Tap the center and swipe; confirm the visible content maps to the same coordinates, and black bars send no input. Check **返回**, **桌面**, **最近**, **亮屏** and **退出全屏**. Exit by button, Esc and browser fullscreen exit; the original controls should return with the same session and video source. Repeat with native fullscreen disabled or rejected to exercise the WebView fallback. In short landscape windows, the normal view must still show the video and allow scrolling to the controls. End takeover and restore the initial display state.
+
 ## Encapsulation / Interfaces
 
 | Module | Responsibility |
@@ -38,6 +40,8 @@
 | `usePhoneControl.ts`, `PhoneScreenPanel.vue` | Browser ownership lifecycle and screen UI. The conversation receives only ownership and resumed-task events. |
 
 ## Performance Audit
+
+- Fullscreen changes the layout of the existing video element. Seven enter/exit cycles in Chromium against 4173 used one session POST and one video stream, with the same video URL and correct center-tap coordinates. In a 375×812 viewport, the visible portrait video widened from 168 to 343 CSS pixels. Rechecked on 5900 with native fullscreen rejection simulated. No extra polling or encoding. Local measurements and screenshots: `output/playwright/phone-fullscreen-4173/` and `output/playwright/phone-fullscreen-5900/results.json`.
 
 - Encoder starts only after explicit takeover and stream attachment: H.264, max side 1280, at most 60 fps, target 4 Mbps, audio/control channel disabled. Hardware encoding runs on the phone; Node parses and remuxes, with no FFmpeg process or GPU inference for manual control.
 - MP4 is fragmented per video sample rather than waiting for a new keyframe. Variable frame timestamps and rotation are retained. The relay retains a partial packet and one video sample, rather than accumulating a recording or per-session frame metadata.
