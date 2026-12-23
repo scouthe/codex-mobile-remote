@@ -61,7 +61,7 @@ export class PhoneMirror {
         'app_process', '/', 'com.genymobile.scrcpy.Server', SCRCPY_VERSION,
         `scid=${id}`, 'tunnel_forward=true', 'audio=false', 'control=false', 'cleanup=true',
         'send_device_meta=false', 'send_dummy_byte=false', 'video_codec=h264',
-        'max_size=1280', 'max_fps=30', 'video_bit_rate=2000000',
+        'max_size=1280', 'max_fps=60', 'video_bit_rate=4000000',
         'video_codec_options=i-frame-interval:float=0.2,max-bframes=0',
       ], { stdio: ['ignore', 'pipe', 'pipe'] })
       this.child.stdout?.on('data', data => { this.logs = (this.logs + data.toString()).slice(-2000) })

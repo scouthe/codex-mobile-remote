@@ -22,6 +22,9 @@
 10. Simulate network loss. Expect a visible error and manual input disabled. On a silent disconnect the server's 18-second lease expires after the last heartbeat, followed by resource cleanup; it never auto-resumes the Agent. Restore connectivity and reacquire explicitly.
 11. Check 1440×1000, 375×812 and 768×1024 in light and dark themes. Video, controls and the handback button must be visible without horizontal overflow. Optional notes/text inputs must stay usable.
 12. With the existing login gate enabled, request the control/stream paths as an unauthenticated external host. Expect the same login requirement as the rest of the application, with no video or device data.
+13. **Scrolling cadence and live catch-up:** On a 60 Hz or faster client, take over a phone displaying the Settings list. Warm up with one up/down pair, then alternate 12 vertical swipes of 850 ms each. Count video frames with `requestVideoFrameCallback` and check `getVideoPlaybackQuality()` before and after the measured interval. Expect smooth motion beyond the former 30 fps cap on capable hardware, no repeated seeking, and bounded playback history. A still screen can stop producing frames; verify the next swipe still plays. End takeover, return to the original screen and restore the prior display power state.
+
+14. **Fullscreen manual control:** With a connected phone and live takeover, click **全屏** next to the live badge. Check 375×812, 768×1024 and 1440×1000 in both themes, plus 812×375 landscape. The entire phone should fit above the compact control row without stretching or cropping. Tap the center and swipe; confirm the visible content maps to the same coordinates, and black bars send no input. Check **返回**, **桌面**, **最近**, **亮屏** and **退出全屏**. Exit by button, Esc and browser fullscreen exit; the original controls should return with the same session and video source. Repeat with native fullscreen disabled or rejected to exercise the WebView fallback. In short landscape windows, the normal view must still show the video and allow scrolling to the controls. End takeover and restore the initial display state.
 
 ## Encapsulation / Interfaces
 
@@ -38,16 +41,19 @@
 
 ## Performance Audit
 
-- Encoder starts only after explicit takeover and stream attachment: H.264, max side 1280, at most 30 fps, target 2 Mbps, audio/control channel disabled. Hardware encoding runs on the phone; Node parses and remuxes, with no FFmpeg process or GPU inference for manual control.
+- Fullscreen changes the layout of the existing video element. Seven enter/exit cycles in Chromium against 4173 used one session POST and one video stream, with the same video URL and correct center-tap coordinates. In a 375×812 viewport, the visible portrait video widened from 168 to 343 CSS pixels. Rechecked on 5900 with native fullscreen rejection simulated. No extra polling or encoding. Local measurements and screenshots: `output/playwright/phone-fullscreen-4173/` and `output/playwright/phone-fullscreen-5900/results.json`.
+
+- Encoder starts only after explicit takeover and stream attachment: H.264, max side 1280, at most 60 fps, target 4 Mbps, audio/control channel disabled. Hardware encoding runs on the phone; Node parses and remuxes, with no FFmpeg process or GPU inference for manual control.
 - MP4 is fragmented per video sample rather than waiting for a new keyframe. Variable frame timestamps and rotation are retained. The relay retains a partial packet and one video sample, rather than accumulating a recording or per-session frame metadata.
-- Scrcpy packet buffer is capped at 4 MiB plus a network chunk. HTTP checks a 1 MiB writable-backlog threshold before each packet; queued application data can exceed it by at most one packet (up to 4 MiB), and the next write disconnects a slow viewer. Browser appends serially and removes old playback data, retaining approximately 8 seconds plus codec keyframe alignment.
+- Scrcpy packet buffer is capped at 4 MiB plus a network chunk. HTTP checks a 1 MiB writable-backlog threshold before each packet; queued application data can exceed it by at most one packet (up to 4 MiB), and the next write disconnects a slow viewer. The browser appends serially and evicts old data in increments of at least one second, keeping roughly 8–9 seconds of playback history subject to keyframe alignment. When more than 300 ms behind, it seeks to 120 ms from the end of the latest range without interrupting a pending seek.
+- Xiaomi 14 Ultra (Android 16), USB, local headless Chromium at 1440×1000, 576×1280 video: the scrolling check above measured 30.0 fps and 2.01 Mbps before (4173), 55.7 fps and 3.88 Mbps after (5900). The final 11.6 s sample had 46/694 dropped frames, no waiting or seeking during motion, four buffer removals and ~2.9% of one CPU core in the server process. Median buffered lead was 204 ms; this does not measure end-to-end input latency. Rates are measured from MP4 append bytes, excluding transport overhead. No new requests, timers or frame queues. Local samples: `output/playwright/phone-motion-{baseline,final}.json`.
 - Each active browser has a sequential heartbeat every 5 seconds; no heartbeat runs when idle. The 18-second server lease handles silent disconnects. The existing task/state polls remain sequential and stop off-route or while hidden; device discovery coalesces and caches reads.
 - Run the actual-phone browser script and record startup time, HTTP video bytes and the server CPU/RSS delta under `output/playwright/phone-control-live.json`. Report measured values separately from bitrate configuration; network and device content affect actual results.
 
 ## Automated Checks
 
 ```bash
-pnpm exec vitest run src/server/phoneAgent.test.ts src/server/phoneControl src/phone/gestures.test.ts
+pnpm exec vitest run src/server/phoneAgent.test.ts src/server/phoneControl src/phone
 pnpm exec tsc -p tsconfig.server.json --noEmit
 pnpm run build
 node -e "process.argv = ['node', 'codexapp', '--help']; require('./dist-cli/index.js')"
