@@ -80,13 +80,19 @@ export class PhoneVideoPlayer {
     if (!buffer || this.stopped) return
     if (this.video.error) throw new Error('视频解码失败，请重新接管。')
     await this.wait(buffer, 'updateend', () => buffer.appendBuffer(new Uint8Array(bytes)))
-    if (this.stopped || !buffer.buffered.length) return
-    const end = buffer.buffered.end(buffer.buffered.length - 1)
-    // Bound both playback lag and memory. Never accumulate a recording in the browser.
-    if (end - this.video.currentTime > 0.55) this.video.currentTime = Math.max(buffer.buffered.start(0), end - 0.15)
+    if (this.stopped) return
+    const ranges = buffer.buffered
+    if (!ranges.length) return
+    const latest = ranges.length - 1
+    const end = ranges.end(latest)
+    // Recover from stalls without restarting a pending seek on each incoming frame.
+    if (!this.video.seeking && end - this.video.currentTime > 0.30) {
+      this.video.currentTime = Math.max(ranges.start(latest), end - 0.12)
+    }
     if (this.video.paused) void this.video.play().catch(() => {})
+    // Evict in one-second increments so cleanup does not compete with every append.
     const trim = this.video.currentTime - 8
-    if (trim > 0 && buffer.buffered.start(0) < trim) {
+    if (trim - ranges.start(0) >= 1) {
       await this.wait(buffer, 'updateend', () => buffer.remove(0, trim))
     }
   }
