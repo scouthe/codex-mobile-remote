@@ -14,7 +14,7 @@
 3. Verify plugin combo URLs such as `/dsh/plugins/??@deepseek-ai/dsh-client-modules/client.js,...&rev=...` return normally. Preserve their query bytes; converting them into ordinary URLSearchParams breaks the original loader.
 4. Open an existing DSH conversation, reload the page, and verify its history remains available. Do not send a model prompt as part of entry-only verification. Compare a plugin's direct and proxied response if it reports a permission error; existing DSH policy restrictions must remain intact.
 5. Verify the real DSH WebSocket `/dsh/api/remote.mux` and any plugin sockets connect. Leaving the route must tear down that iframe's sockets; it must not stop the independent DSH service or send an interrupt.
-6. Open the outer **更多 DSH 操作** menu and use **重新加载**, **全屏**, and **独立打开**. Each keeps the native DSH surface and stays on the 5900 origin. Fullscreen fallback must remain usable on browsers without fullscreen support. On mobile the tool picker remains at the top center; the native page owns its own sidebar/new-chat controls.
+6. Open the outer **更多 DSH 操作** menu and use **重新加载**, **全屏**, and **独立打开**. Each keeps the native DSH surface and stays on the 5900 origin. Fullscreen fallback must remain usable on browsers without fullscreen support. On mobile the tool picker remains at the top center; the outer left button opens the native sidebar as a drawer. Its native new-chat, history, plugin and automation controls remain available.
 7. Check 1440×1000, 375×812 and 768×1024 in light/dark themes. Outer controls stay visible and do not cause horizontal overflow. DSH retains its own appearance settings; the bridge does not alter them.
 8. Test with an external Host and no 5900 session: HTML, assets and status require the existing web login; WebSocket upgrade returns 401. A mismatched Origin or cross-site marker must be refused before internal credentials are added. Check both production and Vite's DSH adapter.
 9. Exercise binary upload/download with a fixture. Expect exact bytes, streaming/backpressure and original content headers. The outer Cookie/Authorization must not reach DSH; DSH cookies must not reach the browser. Internal redirects stay under `/dsh/`.
@@ -27,7 +27,7 @@
 ## Automated Checks
 
 ```bash
-pnpm exec vitest run src/server/dshBridge.test.ts src/server/authSetup.test.ts src/cache/serviceWorker.test.ts
+pnpm exec vitest run src/server/dshConnection.test.ts src/server/dshBridge.test.ts src/server/authSetup.test.ts src/cache/serviceWorker.test.ts
 pnpm exec vitest run src/composables/workspaceNavigation.test.ts
 node scripts/test-dsh-workspace.cjs
 node scripts/test-workspace-header.cjs
@@ -39,7 +39,7 @@ node -e "process.argv = ['node', 'codexapp', '--help']; require('./dist-cli/inde
 ## Performance Audit
 
 - The bridge is idle until explicitly entered. It starts no DSH process and performs no periodic status polling.
-- Internal authorization is shared across simultaneous asset requests and cached until expiry or a backend 401. Journal reads occur only for a new authorization, with a 5-second timeout, a last-entry query, and a 32 KiB output cap.
+- Internal authorization is shared across simultaneous asset requests and cached until expiry or a backend 401. Journal reads occur only for a new authorization, with a 5-second timeout and 32 KiB output cap. Query the latest matching launch URL in reverse order, trying the user unit before the system unit; do not limit the journal to its final entry before filtering.
 - HTTP uploads/downloads and WebSockets are piped with backpressure. The bridge never buffers a whole image, file or plugin bundle; there is no new conversation cache or history scan.
 - Measure the original UI's request/byte counts, authorization/status counts and mount timing. Check a Codex-only mount makes zero DSH requests and leaving DSH closes its sockets. Record observations under `output/playwright/dsh-entry-*`; distinguish loopback browser checks from physical APK/public-network checks.
 - The native-only workspace bundle is 4.83 kB / 2.29 kB gzip, down from the prior ACP workspace's 26.36 kB / 9.82 kB gzip. Shared layout/header code is a separate 4.28 kB / 1.95 kB gzip chunk. DSH no longer imports the remote composer, Android attachment bridge or conversation renderer; the native application's own resources remain its largest load cost.
@@ -93,7 +93,8 @@ so these use Playwright CJS without changing native DSH preferences or sending p
 
 Expected: the mobile outer header is 45 px high when the top safe-area inset is zero (previously
 65 px), the tool picker remains centered and 44 px high, and the More hit area stays 44 px high.
-Top safe-area inset is still honored. The native frame begins at y=45 and gains 20 px of reading
+Top safe-area inset is honored in a browser. In the native Android shell it is not applied again,
+because the shell already places the WebView below the system bar. The native frame begins at y=45 and gains 20 px of reading
 space. There is no hidden title row, extra vertical gap, overlap or horizontal overflow; desktop
 header sizing stays unchanged. Screenshots: `output/playwright/dsh-embedded-375-{light,dark}.png`
 and `workspace-header-{320,375,768,1280}-{light,dark}-dsh.png`, at `http://127.0.0.1:4173/#/dsh`.
@@ -103,6 +104,52 @@ DOM nodes or iframe remounts; native status loading and connection lifetime rema
 The measured mobile header shrank 65 → 45 px, with the iframe top moving by exactly 20 px.
 Physical phone frame timing was not measured. Cleanup is limited to closing the browser contexts;
 rollback by reverting the spacing styles, rebuilding the frontend and restarting 5900.
+
+## Mobile native sidebar and composer
+
+Prerequisites: use the existing PSH service through the normal bridge and the current frontend
+on `http://127.0.0.1:4173/#/dsh`. Run `node scripts/test-dsh-workspace.cjs` and
+`node scripts/test-workspace-header.cjs`. Do not send a prompt or change the native profile.
+
+1. At 320/375px width, expect a 45px outer header (without a browser safe-area inset), a
+   centered picker, a left **DSH 侧边栏** button, and a full-width conversation. No collapsed
+   56px rail, floating rail controls or horizontal page overflow should remain.
+2. Open the sidebar. It overlays the conversation without reducing its width; the native
+   history, plugins, workspaces and automation controls remain usable. Close it with the
+   backdrop, the outer toggle, the native close button, or Escape. Hidden conversation
+   content must stop taking keyboard focus until the drawer closes.
+3. Check the composer fits the screen, its default card is compact, multiline text still
+   grows and scrolls, and the model/attachment/send controls remain reachable. Do not send
+   the test draft; clear it afterward.
+4. Resize to 768px or a desktop width with the drawer open. The native desktop layout must
+   return and the conversation must not remain inert. Return to mobile and reload: the
+   adaptation must be reattached once, with one bridge status request per entry/reload.
+5. Test fullscreen: the outer sidebar toggle remains available. **独立打开** continues to
+   show the original DSH layout without injected embedding styles. Check light/dark surfaces.
+6. Leave DSH and return. The iframe and its sockets must be released and recreated cleanly.
+   Codex controls and native DSH settings/history must remain unchanged.
+
+The embedding stylesheet and two scoped DOM observers add no API polling, history reads,
+session creation or model requests. The startup observer disconnects after locating the
+native layout, leaving only one observer on its sidebar-collapse attribute. Cleanup removes
+observers, styles, backdrop and media/key listeners on iframe reload or route leave. These
+browser checks emulate mobile dimensions; physical Android safe-area behavior still needs
+checking on the user's device. Roll back by reverting this layout adapter, rebuilding only
+the frontend, and restarting 5900. Keep PSH and its profile unchanged.
+
+Verified at 320x812, 375x812, 768x1024 and 1280x900 in light/dark. At 375px the
+conversation gains the former 56px rail, the empty composer is 352x90px, and the outer
+header is 45px. Warm loopback readiness was 605–677ms with exactly one status request,
+zero ACP/model requests and no page errors; leaving the route closed its sockets. The
+DSH lazy chunk is 8.84kB / 3.74kB gzip. The Android-bridge fixture also verified fullscreen
+retains the sidebar toggle. Screenshots are `output/playwright/dsh-embedded-{320,375,768,1280}-{light,dark}.png`.
+After the frontend build and 5900 restart, the deployed `http://127.0.0.1:5900/#/dsh`
+passed the 375x812 drawer/layout check; evidence is `output/playwright/dsh-mobile-production-results.json`
+and `output/playwright/dsh-mobile-production-375-light.png`. PSH was not restarted.
+The deployment restart also exposed a startup-token lookup failure: a forward `--lines=1`
+journal query returned no matching URL on this host. The reverse token-specific query
+restored the connection without restarting PSH. All 12 connection/bridge cases, the server
+typecheck, CLI build and public CommonJS `--help` smoke check passed before redeployment.
 
 Verified with the frontend build, both browser scripts and the deployed StarBridge HTTPS page
 at 375x812. Production measured header/frame top 45 px and tool/More controls 44 px; screenshot:

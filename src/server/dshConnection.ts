@@ -49,14 +49,23 @@ export class DshConnection {
     let source = config.launchUrl || config.upstreamUrl
     if (config.journalUnit) {
       if (!/^[\w.@:-]+\.service$/u.test(config.journalUnit)) throw new DshBridgeError('DSH 服务名称无效。')
-      try {
-        const { stdout } = await exec('journalctl', [
-          `--unit=${config.journalUnit}`, '--boot', '--grep=dsh web:', '--output=cat', '--lines=1', '--no-pager',
-        ], { timeout: 5000, maxBuffer: 32768 })
-        source = (stdout.match(/https?:\/\/[^\s\u001b]+/gu) || []).find(value => {
-          try { return new URL(value).searchParams.has('token') } catch { return false }
-        }) || ''
-      } catch { throw new DshBridgeError('无法读取 DSH 的启动授权，请检查服务日志权限。') }
+      const journalArgs = [
+        `--unit=${config.journalUnit}`, '--boot', '--reverse', '--grep=dsh web:.*[?&]token=', '--output=cat', '--lines=1', '--no-pager',
+      ]
+      // PSH runs as a user unit. Preserve the original system-unit fallback.
+      // Reverse traversal makes --lines=1 count the newest matching launch
+      // entry, rather than limiting the journal before the grep on this host.
+      source = ''
+      for (const prefix of [['--user'], []]) {
+        try {
+          const { stdout } = await exec('journalctl', [...prefix, ...journalArgs], { timeout: 5000, maxBuffer: 32768 })
+          const candidate = (stdout.match(/https?:\/\/[^\s\u001b]+/gu) || []).find(value => {
+            try { return new URL(value).searchParams.has('token') } catch { return false }
+          })
+          if (candidate) { source = candidate; break }
+        } catch { /* Try the other journal scope before reporting an error. */ }
+      }
+      if (!source) throw new DshBridgeError('无法读取 DSH 的启动授权，请检查服务日志权限。')
     }
     try {
       const url = new URL(source)

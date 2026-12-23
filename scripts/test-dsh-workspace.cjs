@@ -7,8 +7,8 @@ async function main() {
   const browser = await chromium.launch({ headless: true })
   const results = []
   try {
-    for (const viewport of [{ width: 375, height: 812 }, { width: 768, height: 1024 }, { width: 1280, height: 900 }]) for (const theme of ['light', 'dark']) {
-      const context = await browser.newContext({ viewport, colorScheme: theme })
+    for (const viewport of [{ width: 320, height: 812 }, { width: 375, height: 812 }, { width: 768, height: 1024 }, { width: 1280, height: 900 }]) for (const theme of ['light', 'dark']) {
+      const context = await browser.newContext({ viewport, colorScheme: theme, isMobile: viewport.width < 768, hasTouch: viewport.width < 768 })
       const page = await context.newPage(), errors = [], calls = [], sockets = []
       async function switchTool(value) {
         const picker = page.locator('.content-header .workspace-tool-compact')
@@ -38,6 +38,46 @@ async function main() {
         expect(await nativeFrame.title()).toBe('DeepSeek Harness')
         await expect.poll(() => sockets.some(row => row.path === '/dsh/api/remote.mux')).toBe(true)
         const readyMs = Date.now() - started
+        let mobileGeometry
+        if (viewport.width < 768) {
+          // The native desktop rail used to consume 56px on phones. Opening
+          // it squeezed the conversation into the remaining 95px instead of
+          // displaying a drawer over a full-width conversation.
+          await expect.poll(() => frame.locator('[data-dsh-center-col]').evaluate(element => element.getBoundingClientRect().x)).toBe(0)
+          const sidebarToggle = page.getByRole('button', { name: 'DSH 侧边栏', exact: true })
+          await expect(sidebarToggle).toBeEnabled()
+          await sidebarToggle.click()
+          await expect(sidebarToggle).toHaveAttribute('aria-expanded', 'true')
+          await expect(frame.getByRole('button', { name: /^(Collapse sidebar|收起侧边栏)$/ })).toBeVisible()
+          expect(await frame.locator('[data-dsh-center-col]').evaluate(element => element.getBoundingClientRect().width)).toBe(viewport.width)
+          expect(await frame.locator('[data-dsh-center-col]').evaluate(element => element.inert)).toBe(true)
+          await frame.getByRole('button', { name: '关闭 DSH 侧边栏', exact: true }).click({ position: { x: viewport.width - 5, y: 100 } })
+          await expect(sidebarToggle).toHaveAttribute('aria-expanded', 'false')
+          await expect(frame.locator('[data-codex-dsh-sidebar]')).not.toBeVisible()
+          const card = await frame.locator('[data-composer-card]').boundingBox()
+          expect(card.width).toBeGreaterThanOrEqual(viewport.width - 36)
+          expect(card.height).toBeLessThanOrEqual(110)
+          const input = frame.locator('[data-composer-input]')
+          await expect(input).toBeVisible()
+          await input.fill(Array.from({ length: 15 }, (_, index) => `布局验证 ${index}`).join('\n'))
+          expect(await frame.locator('[data-input-scroll]').evaluate(element => element.getBoundingClientRect().height)).toBeLessThanOrEqual(161)
+          await input.fill('')
+          await sidebarToggle.click()
+          await page.keyboard.press('Escape')
+          await expect(sidebarToggle).toHaveAttribute('aria-expanded', 'false')
+          await sidebarToggle.click()
+          await page.setViewportSize({ width: 1280, height: 900 })
+          await expect.poll(() => frame.locator('[data-dsh-center-col]').evaluate(element => element.inert)).toBe(false)
+          expect(await frame.locator('[data-codex-dsh-sidebar]').evaluate(element => getComputedStyle(element).position)).not.toBe('absolute')
+          await page.setViewportSize(viewport)
+          // DSH can collapse its native sidebar on the breakpoint change.
+          // Wait for its ResizeObserver/rAF update before inspecting state.
+          await frame.locator('[data-codex-dsh-frame]').evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+          if (await sidebarToggle.getAttribute('aria-expanded') === 'true') await sidebarToggle.click()
+          await expect(sidebarToggle).toHaveAttribute('aria-expanded', 'false')
+          expect(await frame.locator('[data-dsh-center-col]').evaluate(element => element.inert)).toBe(false)
+          mobileGeometry = { conversationWidth: viewport.width, cardWidth: card.width, cardHeight: card.height, desktopResizeRestoresFocus: true, multilineInput: true }
+        }
         await expect(page.locator('.agent-sidebar,.agent-composer,.desktop-sidebar,.dsh-toolbar')).toHaveCount(0)
         expect(calls.filter(path => path.startsWith('/agent-api/'))).toHaveLength(0)
         expect(calls.filter(path => path === '/dsh-api/status')).toHaveLength(1)
@@ -79,7 +119,7 @@ async function main() {
         await expect(page.locator('.dsh-frame')).toHaveCount(0)
         await expect.poll(() => sockets.every(row => row.closed), { timeout: 10000 }).toBe(true)
         expect(calls.filter(path => path.startsWith('/agent-api/'))).toHaveLength(0)
-        results.push({ url: base + '/#/dsh', viewport, theme, readyMs, acpRequests: 0, outer, socketsClosedOnLeave: true, modelPrompts: 0, errors, screenshot })
+        results.push({ url: base + '/#/dsh', viewport, theme, readyMs, mobileGeometry, acpRequests: 0, outer, socketsClosedOnLeave: true, modelPrompts: 0, errors, screenshot })
       } finally { await context.close() }
     }
     // Explicit offline/retry fixture. It does not contact or modify the native engine.
