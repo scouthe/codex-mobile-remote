@@ -43,7 +43,7 @@
               type="button"
               @click="onSelect(option.value)"
             >
-              {{ option.label }}
+              <span>{{ option.label }}<small v-if="option.hint" class="block text-xs opacity-75">{{ option.hint }}</small></span>
             </button>
           </li>
           <li v-if="filteredOptions.length === 0" class="composer-dropdown-empty">
@@ -63,6 +63,8 @@ import IconTablerChevronDown from '../icons/IconTablerChevronDown.vue'
 type DropdownOption = {
   value: string
   label: string
+  hint?: string
+  shortLabel?: string
 }
 
 const props = defineProps<{
@@ -94,7 +96,7 @@ let isLayoutListenerAttached = false
 
 const selectedLabel = computed(() => {
   const selected = props.options.find((option) => option.value === props.modelValue)
-  if (selected) return selected.label
+  if (selected) return selected.shortLabel ?? selected.label
   return props.placeholder?.trim() || ''
 })
 
@@ -104,7 +106,9 @@ const iconOnly = computed(() => props.iconOnly === true)
 const enableSearch = computed(() => props.enableSearch === true)
 const searchPlaceholderText = computed(() => props.searchPlaceholder?.trim() || 'Quick search projects')
 const emptyText = computed(() => props.emptyLabel?.trim() || 'No results')
-const triggerAccessibleLabel = computed(() => selectedLabel.value || props.placeholder?.trim() || 'Select option')
+const triggerAccessibleLabel = computed(() =>
+  props.options.find(option => option.value === props.modelValue)?.label || selectedLabel.value || 'Select option',
+)
 const filteredOptions = computed(() => {
   const query = searchQuery.value.trim().toLowerCase()
   if (!query) return props.options
@@ -275,6 +279,10 @@ onBeforeUnmount(() => {
 
 .composer-dropdown-options {
   @apply m-0 max-h-56 list-none overflow-y-auto p-0;
+}
+
+.composer-dropdown-options:has(small) {
+  max-height: min(19rem, 60dvh);
 }
 
 .composer-dropdown-option {

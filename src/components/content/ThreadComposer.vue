@@ -4,6 +4,7 @@
       {{ attachmentFeedbackText }}
       <span v-if="attachmentErrorText"> {{ attachmentErrorText }}</span>
     </p>
+    <p v-if="modelWarning" role="status" class="thread-composer-attachment-status has-error">{{ modelWarning }}</p>
     <p v-if="dictationErrorText" class="thread-composer-dictation-error">
       {{ dictationErrorText }}
     </p>
@@ -297,7 +298,7 @@
             :placeholder="t('Model')"
             open-direction="up"
             :disabled="isComposerConfigDisabled || models.length === 0"
-            enable-search
+            :enable-search="models.length > 6"
             :search-placeholder="t('Search models...')"
             @update:model-value="onModelSelect"
           />
@@ -324,7 +325,7 @@
             :options="reasoningOptions"
             :placeholder="t('Thinking')"
             open-direction="up"
-            :disabled="isComposerConfigDisabled"
+            :disabled="isComposerConfigDisabled || !selectedModel"
             @update:model-value="onReasoningEffortSelect"
           />
         </template>
@@ -436,6 +437,7 @@ import type {
   UiTokenUsageBreakdown,
 } from '../../types/codex'
 import { useDictation } from '../../composables/useDictation'
+import { availableEfforts, type ModelCapabilities } from '../../modelCapabilities'
 import { useMobile } from '../../composables/useMobile'
 import { useUiLanguage } from '../../composables/useUiLanguage'
 import {
@@ -473,6 +475,8 @@ const props = defineProps<{
   collaborationModes?: CollaborationModeOption[]
   selectedCollaborationMode: CollaborationModeKind
   models: string[]
+  modelsLoaded?: boolean
+  capabilities?: ModelCapabilities
   selectedModel: string
   selectedReasoningEffort: ReasoningEffort | ''
   selectedSpeedMode: SpeedMode
@@ -646,26 +650,38 @@ const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.
 const DRAFT_STORAGE_PREFIX = 'codex-web-local.thread-draft.v1.'
 let lastActiveThreadId = ''
 
-const reasoningOptions: Array<{ value: ReasoningEffort; label: string }> = [
-  { value: 'none', label: 'None' },
-  { value: 'minimal', label: 'Minimal' },
-  { value: 'low', label: 'Low' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'high', label: 'High' },
-  { value: 'xhigh', label: 'Extra high' },
-]
+const effortLabels: Record<ReasoningEffort, string> = {
+  none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High',
+  xhigh: 'Extra high', max: 'Max', ultra: 'Ultra', persistent: '∞ Persistent',
+}
+const reasoningOptions = computed(() => availableEfforts(props.capabilities).map(value => {
+  if (value !== 'persistent') return { value, label: t(effortLabels[value]) }
+  const active = props.selectedReasoningEffort === 'persistent'
+  return {
+    value,
+    label: t(active ? '∞ Disable Persistent' : '∞ Persistent'),
+    shortLabel: t('∞ Persistent'),
+    hint: t(active ? 'Restore previous effort' : 'Works longer and may use substantially more tokens.'),
+  }
+}))
 function formatModelLabel(modelId: string): string {
-  return modelId.trim().replace(/^gpt/i, 'GPT')
+  return modelId.trim().replace(/^gpt-(\d+(?:\.\d+)?)-(\w)(\w*)$/i,
+    (_, version, first, rest) => `GPT-${version} ${first.toUpperCase()}${rest}`)
 }
 
 const modelOptions = computed(() =>
-  props.models.map((modelId) => ({ value: modelId, label: formatModelLabel(modelId) })),
+  props.models.map(value => {
+    const label = formatModelLabel(value)
+    return { value, label, shortLabel: isMobile.value ? label.replace(/^GPT-/, '') : label }
+  }),
 )
 const isPlanModeSelected = computed(() => props.selectedCollaborationMode === 'plan')
 
-const isPlanModeWaitingForModel = computed(() =>
-  props.selectedCollaborationMode === 'plan' && props.selectedModel.trim().length === 0,
-)
+const modelWarning = computed(() => {
+  if (props.modelsLoaded && !props.models.length) return t('No current Astra or Sol model is available.')
+  if (props.capabilities?.images === false && selectedImages.value.length) return t('This model does not accept images. Switch models or remove the images.')
+  return ''
+})
 
 const selectedSkillPaths = computed(() => selectedSkills.value.map((s) => s.path))
 const skillDropdownOptions = computed(() =>
@@ -698,7 +714,7 @@ const canSubmit = computed(() => {
   if (props.disabled) return false
   if (props.isUpdatingSpeedMode) return false
   if (!props.activeThreadId) return false
-  if (isPlanModeWaitingForModel.value) return false
+  if (!props.selectedModel || modelWarning.value) return false
   if (pendingAttachmentCount.value > 0) return false
   return draft.value.trim().length > 0 || selectedImages.value.length > 0 || fileAttachments.value.length > 0
 })
@@ -718,7 +734,7 @@ const standaloneFileAttachments = computed(() => {
 })
 const isInteractionDisabled = computed(() => props.disabled || !props.activeThreadId)
 const isComposerConfigDisabled = computed(() => props.disabled || !props.activeThreadId)
-const isFastModeSupported = computed(() => /^gpt-5\.(?:4|5)(?:$|-)/.test(props.selectedModel.trim()))
+const isFastModeSupported = computed(() => Boolean(props.capabilities?.fastTier))
 const showFastModeModelIcon = computed(() =>
   props.selectedSpeedMode === 'fast' && isFastModeSupported.value,
 )
@@ -730,7 +746,7 @@ const speedModeDescription = computed(() => {
     return t('Saving speed setting...')
   }
   return props.selectedSpeedMode === 'fast'
-    ? t('About 1.5x faster, with credits used at 2x')
+    ? t('Priority processing may cost more.')
     : t('Default speed with normal credit usage')
 })
 const inProgressMode = computed<'steer' | 'queue'>(() =>
@@ -778,8 +794,8 @@ const dictationDurationLabel = computed(() => {
 const placeholderText = computed(() =>
   !props.activeThreadId
     ? t('Select a thread to send a message')
-    : isPlanModeWaitingForModel.value
-      ? t('Loading models for plan mode...')
+    : !props.selectedModel
+      ? t('Waiting for an available model...')
       : t('Type a message... (@ for files)'),
 )
 const hasSubmitContent = computed(() =>
@@ -2320,6 +2336,17 @@ watch(
   @apply truncate;
 }
 
+@media (max-width: 480px) {
+  .thread-composer-controls:not(.thread-composer-controls--recording) {
+    gap: 6px;
+  }
+  .thread-composer-control :deep(.composer-dropdown-trigger),
+  .thread-composer-control :deep(.search-dropdown-trigger) {
+    font-size: 12px;
+    gap: 2px;
+    min-height: 36px;
+  }
+}
 
 .thread-composer-actions {
   @apply ml-auto flex min-w-0 items-center gap-2;

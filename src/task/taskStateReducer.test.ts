@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { createTaskSnapshot, reduceTaskSnapshot } from './taskStateReducer'
 
 describe('task state reducer', () => {
+  it('keeps a sleeping turn active until a real terminal event', () => {
+    const params = { threadId: 't', turnId: 'a', item: { type: 'sleep', durationMs: 5000 } }
+    const resting = reduceTaskSnapshot(undefined, {
+      threadId: 't', notification: { method: 'item/started', params, atIso: '2026-12-24T00:00:00Z' },
+    })
+    expect(resting).toMatchObject({ state: 'running', activeTurnId: 'a', currentActivity: { label: 'Resting' } })
+    const awake = reduceTaskSnapshot(resting, {
+      threadId: 't', notification: { method: 'item/completed', params, atIso: '2026-12-24T00:00:05Z' },
+    })
+    expect(awake).toMatchObject({ state: 'running', activeTurnId: 'a', currentActivity: { label: 'Thinking' } })
+  })
+
   it('moves a task from queued to running and completed', () => {
     const queued = reduceTaskSnapshot(undefined, {
       threadId: 'thread-1',

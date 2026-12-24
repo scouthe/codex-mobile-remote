@@ -112,6 +112,8 @@ function activityForNotification(method: string, params: unknown): TaskActivity 
   const record = asRecord(params)
   const item = asRecord(record?.item)
   const type = readString(item?.type).toLowerCase()
+  if (type === 'sleep' && method === 'item/started') return { kind: 'thinking', label: 'Resting', details: [] }
+  if (type === 'sleep' && method === 'item/completed') return { kind: 'thinking', label: 'Thinking', details: [] }
   if (method === 'turn/started' || type === 'reasoning') return { kind: 'thinking', label: 'Thinking', details: [] }
   if (type === 'commandexecution' || method === 'item/commandExecution/outputDelta') {
     const command = readString(item?.command)

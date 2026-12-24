@@ -354,6 +354,27 @@ describe('thread session skill recovery', () => {
 })
 
 describe('backend queue scheduling', () => {
+  it('starts a restored plan with its original model settings without consulting global defaults', async () => {
+    const rpc = vi.fn()
+    const processor = new BackendQueueProcessor({ onNotification: () => () => undefined, rpc } as never)
+    const message = {
+      text: 'queued plan', imageUrls: [], skills: [], fileAttachments: [], collaborationMode: 'plan',
+      model: 'gpt-6.3-astra', effort: 'persistent', serviceTier: 'priority',
+    }
+    try {
+      await (processor as unknown as { startQueuedTurn: (turn: unknown) => Promise<void> })
+        .startQueuedTurn({ threadId: 't', message })
+      expect(rpc).toHaveBeenCalledExactlyOnceWith('turn/start', expect.objectContaining({
+        model: message.model, effort: message.effort, serviceTier: message.serviceTier,
+        collaborationMode: { mode: 'plan', settings: {
+          model: message.model, reasoning_effort: message.effort, developer_instructions: null,
+        } },
+      }))
+    } finally {
+      processor.dispose()
+    }
+  })
+
   it('uses the authoritative idle session marker when thread/read is stale', async () => {
     const sessionActivityReader = {
       read: vi.fn().mockResolvedValue({

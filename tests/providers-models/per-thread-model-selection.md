@@ -25,8 +25,33 @@
 - After browser refresh, reopening a thread restores the model persisted for that thread.
 - Forked or newly created threads keep the resolved model returned by Codex, including fallback to the supported default model when needed.
 - Forking a nonselected thread from the sidebar uses that source thread’s persisted model.
-- If the selected thread’s persisted model is not returned in the latest model list, the composer still shows that model as the active selection instead of falling back to the placeholder label.
+- A retired model from a thread or saved selection never reappears. The composer picks an available current model or explains that none is available. Reading a thread does not change it.
 - Removing a thread prunes its saved per-thread model state, and model selection continues to update normally for the remaining threads without runtime errors.
 
 #### Rollback/Cleanup
 - Reset each tested thread back to its original model selection if you changed an existing conversation for the test.
+
+### Current Astra/Sol models and Persistent
+
+Use an isolated app-server with two threads, a provider advertising old models and
+`gpt-6.3-astra` / `gpt-6.2-sol`, and a second client. Advertise Persistent only
+on Astra via `model/list`. Use a local test upstream to avoid real usage.
+
+1. Open each thread at 375×812 and 768×1024, in both themes. Only the newest
+   stable Astra (6.3+) and Sol (6.2+) should appear. Old and vendor models must
+   remain absent even after loading an older thread. Check the empty-list warning.
+2. Select Ultra, then ∞ Persistent. Check the token warning and click again to
+   restore Ultra. Switch to Sol while enabled: Persistent must disappear. A
+   text-only model must require removal of image attachments before submission.
+3. Toggle Fast on a model with a priority tier. Check `thread/settings/update`
+   and the other client's notification. Reload and switch threads. No
+   `config/batchWrite` or extra model-list fetch per selection is expected.
+4. Queue a Plan message, change preferences, restart the test bridge, then
+   drain the queue. Verify the original model, effort and tier, including
+   `collaborationMode.settings.reasoning_effort`. Repeat with a writer conflict
+   and retryable failure. Steer must use `turn/steer` with the active turn ID.
+5. Replay a sleep item: the task stays active and displays Resting until the
+   item completes. A terminal event, not sleep, ends the task.
+
+Cleanup: stop the isolated bridge and discard its test data and browser profile.
+Do not change the real provider, official model catalog or authentication files.

@@ -64,6 +64,7 @@ import type {
 import type { TaskSnapshot, TaskState, TaskActivity, TaskActiveRequest, TaskTimelineEvent, TaskWriterIdentity } from '../types/task'
 import { normalizePathForUi } from '../pathUtils.js'
 import { getTaskClientHeaders } from './codexRpcClient'
+import { normalizeQueuedSettings, normalizeReasoningEffort, parseModelCapabilities, type ModelCapabilities, type ModelSettings } from '../modelCapabilities'
 
 type CurrentModelConfig = {
   model: string
@@ -290,7 +291,7 @@ export type WorkspaceRootsState = {
 let workspaceRootsStatePromise: Promise<WorkspaceRootsState> | null = null
 let cachedWorkspaceRootsState: WorkspaceRootsState | null = null
 
-export type StoredQueuedMessage = {
+export type StoredQueuedMessage = Partial<ModelSettings> & {
   id: string
   text: string
   imageUrls: string[]
@@ -834,15 +835,9 @@ async function enrichThreadMessagesWithFallback(threadId: string, messages: UiMe
   }
 }
 
-function normalizeReasoningEffort(value: unknown): UiReasoningEffort | '' {
-  const allowed: UiReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
-  return typeof value === 'string' && allowed.includes(value as UiReasoningEffort)
-    ? (value as UiReasoningEffort)
-    : ''
-}
 
 function normalizeSpeedMode(value: unknown): SpeedMode {
-  return typeof value === 'string' && value.trim().toLowerCase() === 'fast'
+  return typeof value === 'string' && ['fast', 'priority'].includes(value.trim().toLowerCase())
     ? 'fast'
     : 'standard'
 }
@@ -867,6 +862,8 @@ export type ThreadTurnPage = {
 export type ThreadLiveState = {
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -934,6 +931,8 @@ async function getThreadSummaryV2(threadId: string): Promise<UiThread> {
 async function getThreadDetailV2(threadId: string): Promise<{
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -997,6 +996,7 @@ async function getThreadDetailV2(threadId: string): Promise<{
   return {
     model: normalizeThreadModelFromPayload(payload),
     modelProvider: normalizeThreadModelProviderFromPayload(payload),
+    ...threadModelPreferences(payload),
     messages: turnIndexesKnown ? normalized : omitUnknownTurnIndexes(normalized),
     inProgress,
     activeTurnId: readActiveTurnIdFromResponse(payload),
@@ -1015,6 +1015,8 @@ async function getThreadDetailV2(threadId: string): Promise<{
 async function getThreadFastDetailV2(threadId: string): Promise<{
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -1165,6 +1167,7 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
   return {
     model: normalizeThreadModelFromPayload(payload),
     modelProvider: normalizeThreadModelProviderFromPayload(payload),
+    ...threadModelPreferences(payload),
     messages: normalized,
     inProgress,
     activeTurnId,
@@ -1263,6 +1266,8 @@ export async function getThreadSummary(threadId: string): Promise<UiThread> {
 export async function getThreadDetail(threadId: string): Promise<{
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -1291,6 +1296,8 @@ export async function getThreadDetail(threadId: string): Promise<{
 export async function getThreadFastDetail(threadId: string): Promise<{
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -1446,6 +1453,7 @@ export async function getThreadLiveState(threadId: string): Promise<ThreadLiveSt
     return {
       model: normalizeThreadModelFromPayload(threadPayload),
       modelProvider: normalizeThreadModelProviderFromPayload(threadPayload),
+      ...threadModelPreferences(payload),
       messages: threadTurnStartIndexKnown
         ? normalizedMessages
         : omitUnknownTurnIndexes(normalizedMessages),
@@ -2111,6 +2119,8 @@ export async function removeAccount(storageId: string): Promise<AccountsListResu
 export type ResumedThread = {
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -2134,6 +2144,7 @@ export async function resumeThread(threadId: string): Promise<ResumedThread> {
     return {
       model: normalizeThreadModelFromPayload(payload),
       modelProvider: normalizeThreadModelProviderFromPayload(payload),
+      ...threadModelPreferences(payload),
       messages: indexesKnown ? messages : omitUnknownTurnIndexes(messages),
       inProgress: readThreadInProgressFromResponse(payload),
       activeTurnId: readActiveTurnIdFromResponse(payload),
@@ -2275,9 +2286,19 @@ function normalizeThreadCwdFromPayload(payload: unknown): string {
 }
 
 function normalizeThreadModelFromPayload(payload: unknown): string {
-  if (!payload || typeof payload !== 'object') return ''
-  const model = (payload as Record<string, unknown>).model
-  return typeof model === 'string' ? model.trim() : ''
+  const record = asRecord(payload)
+  return readString(record?.model)?.trim() || readString(asRecord(record?.thread)?.model)?.trim() || ''
+}
+
+function threadModelPreferences(payload: unknown) {
+  const record = asRecord(payload)
+  const thread = asRecord(record?.thread)
+  const effort = normalizeReasoningEffort(record?.reasoningEffort ?? record?.effort ?? thread?.reasoningEffort)
+  const tier = record && 'serviceTier' in record ? record.serviceTier : thread?.serviceTier
+  return {
+    ...(effort ? { reasoningEffort: effort } : {}),
+    ...(tier === null || typeof tier === 'string' ? { serviceTier: tier } : {}),
+  }
 }
 
 function normalizeThreadModelProviderFromPayload(payload: unknown): string {
@@ -2515,6 +2536,56 @@ async function resolveCollaborationModeSettings(
   throw new Error(`${mode === 'plan' ? 'Plan' : 'Default'} mode requires an available model. Wait for models to load and try again.`)
 }
 
+function buildTurnInput(text: string, imageUrls: string[], skills: Array<{ name: string; path: string }>, fileAttachments: FileAttachmentParam[]) {
+  const localImageAttachments: FileAttachmentParam[] = []
+  for (const imageUrl of imageUrls) {
+    const localImagePath = extractLocalImagePathFromUrl(imageUrl.trim())
+    if (!localImagePath) continue
+    localImageAttachments.push({
+      label: fileNameFromPath(localImagePath),
+      path: localImagePath,
+      fsPath: localImagePath,
+    })
+  }
+  const allFileAttachments = [...fileAttachments, ...localImageAttachments]
+  const dedupedFileAttachments = allFileAttachments.filter((entry, index) =>
+    allFileAttachments.findIndex((candidate) => candidate.fsPath === entry.fsPath) === index)
+  const finalText = buildTextWithAttachments(text, dedupedFileAttachments)
+  const input: Array<Record<string, unknown>> = [{ type: 'text', text: finalText }]
+  for (const imageUrl of imageUrls) {
+    const normalizedUrl = imageUrl.trim()
+    if (!normalizedUrl) continue
+    const localImagePath = extractLocalImagePathFromUrl(normalizedUrl)
+    if (localImagePath) {
+      input.push({
+        type: 'localImage',
+        path: localImagePath,
+      })
+      continue
+    }
+    input.push({
+      type: 'image',
+      url: normalizedUrl,
+      image_url: normalizedUrl,
+    })
+  }
+  if (skills) {
+    for (const skill of skills) {
+      input.push({ type: 'skill', name: skill.name, path: skill.path })
+    }
+  }
+  const attachments = dedupedFileAttachments.map((f) => ({ label: f.label, path: f.path, fsPath: f.fsPath }))
+  return { input, attachments }
+}
+
+export async function steerThreadTurn(
+  threadId: string, expectedTurnId: string, text: string, imageUrls: string[],
+  skills: Array<{ name: string; path: string }>, fileAttachments: FileAttachmentParam[],
+): Promise<void> {
+  const { input } = buildTurnInput(text, imageUrls, skills, fileAttachments)
+  await callRpc('turn/steer', { threadId, expectedTurnId, input })
+}
+
 export async function startThreadTurn(
   threadId: string,
   text: string,
@@ -2524,52 +2595,15 @@ export async function startThreadTurn(
   skills?: Array<{ name: string; path: string }>,
   fileAttachments: FileAttachmentParam[] = [],
   collaborationMode?: CollaborationModeKind,
+  serviceTier?: string | null,
 ): Promise<string> {
   try {
     const normalizedModel = model?.trim() ?? ''
-    const localImageAttachments: FileAttachmentParam[] = []
-    for (const imageUrl of imageUrls) {
-      const localImagePath = extractLocalImagePathFromUrl(imageUrl.trim())
-      if (!localImagePath) continue
-      localImageAttachments.push({
-        label: fileNameFromPath(localImagePath),
-        path: localImagePath,
-        fsPath: localImagePath,
-      })
-    }
-    const allFileAttachments = [...fileAttachments, ...localImageAttachments]
-    const dedupedFileAttachments = allFileAttachments.filter((entry, index) =>
-      allFileAttachments.findIndex((candidate) => candidate.fsPath === entry.fsPath) === index)
-    const finalText = buildTextWithAttachments(text, dedupedFileAttachments)
-    const input: Array<Record<string, unknown>> = [{ type: 'text', text: finalText }]
-    for (const imageUrl of imageUrls) {
-      const normalizedUrl = imageUrl.trim()
-      if (!normalizedUrl) continue
-      const localImagePath = extractLocalImagePathFromUrl(normalizedUrl)
-      if (localImagePath) {
-        input.push({
-          type: 'localImage',
-          path: localImagePath,
-        })
-        continue
-      }
-      input.push({
-        type: 'image',
-        url: normalizedUrl,
-        image_url: normalizedUrl,
-      })
-    }
-    if (skills) {
-      for (const skill of skills) {
-        input.push({ type: 'skill', name: skill.name, path: skill.path })
-      }
-    }
-    const attachments = dedupedFileAttachments.map((f) => ({ label: f.label, path: f.path, fsPath: f.fsPath }))
-    const params: Record<string, unknown> = {
-      threadId,
-      input,
-    }
+    const { input, attachments } = buildTurnInput(text, imageUrls, skills ?? [], fileAttachments)
+    const params: Record<string, unknown> = { threadId, input }
     if (attachments.length > 0) params.attachments = attachments
+    if (normalizedModel) params.model = normalizedModel
+    if (serviceTier !== undefined) params.serviceTier = serviceTier
     if (normalizedModel) {
       params.model = normalizedModel
     }
@@ -2613,24 +2647,8 @@ export async function setDefaultModel(model: string): Promise<void> {
   await callRpc('setDefaultModel', { model })
 }
 
-export async function setCodexSpeedMode(mode: SpeedMode): Promise<void> {
-  const normalizedMode: SpeedMode = mode === 'fast' ? 'fast' : 'standard'
-  await callRpc('config/batchWrite', {
-    edits: [
-      {
-        keyPath: 'features.fast_mode',
-        value: true,
-        mergeStrategy: 'upsert',
-      },
-      {
-        keyPath: 'service_tier',
-        value: normalizedMode === 'fast' ? 'fast' : null,
-        mergeStrategy: normalizedMode === 'fast' ? 'upsert' : 'replace',
-      },
-    ],
-    filePath: null,
-    expectedVersion: null,
-  })
+export async function updateThreadModelSettings(threadId: string, settings: Partial<ModelSettings>): Promise<void> {
+  await callRpc('thread/settings/update', { threadId, ...settings })
 }
 
 export interface FreeModeStatus {
@@ -2718,6 +2736,35 @@ async function fetchProviderModelIds(providerId?: string): Promise<{ ids: string
   return null
 }
 
+let catalog: { expires: number; promise: Promise<ModelCapabilities[]> } | undefined
+
+export function invalidateModelCatalog(): void {
+  catalog = undefined
+}
+
+export function getModelCapabilities(): Promise<ModelCapabilities[]> {
+  if (catalog && catalog.expires > Date.now()) return catalog.promise
+  const promise = (async () => {
+    const rows: ModelCapabilities[] = []
+    const seen = new Set<string>()
+    let cursor: string | null = null
+    do {
+      const page: ModelListResponse = await callRpc('model/list', cursor ? { cursor } : {})
+      for (const row of page.data) {
+        const capabilities = parseModelCapabilities(row)
+        if (capabilities) rows.push(capabilities)
+      }
+      cursor = page.nextCursor
+      if (!cursor || seen.has(cursor)) break
+      seen.add(cursor)
+    } while (seen.size < 50)
+    return rows
+  })()
+  catalog = { promise, expires: Date.now() + 60_000 }
+  void promise.catch(() => { if (catalog?.promise === promise) invalidateModelCatalog() })
+  return promise
+}
+
 export async function getAvailableModelIds(options: { includeProviderModels?: boolean; requireProviderModels?: boolean; providerId?: string } = {}): Promise<string[]> {
   const shouldIncludeProviderModels = options.includeProviderModels !== false
   const providerModels = shouldIncludeProviderModels ? await fetchProviderModelIds(options.providerId) : null
@@ -2726,13 +2773,7 @@ export async function getAvailableModelIds(options: { includeProviderModels?: bo
     return providerModels?.ids ?? []
   }
 
-  const payload = await callRpc<ModelListResponse>('model/list', {})
-  const ids: string[] = []
-  for (const row of payload.data) {
-    const candidate = row.id || row.model
-    if (!candidate || ids.includes(candidate)) continue
-    ids.push(candidate)
-  }
+  const ids = [...new Set((await getModelCapabilities()).map(row => row.id))]
 
   if (!shouldIncludeProviderModels || !providerModels) return ids
 
@@ -3239,6 +3280,7 @@ function normalizeStoredQueuedMessage(value: unknown): StoredQueuedMessage | nul
     imageUrls,
     skills,
     fileAttachments,
+    ...normalizeQueuedSettings(record),
     collaborationMode: record.collaborationMode === 'plan' ? 'plan' : 'default',
     ...(typeof record.createdAtIso === 'string' ? { createdAtIso: record.createdAtIso } : {}),
     ...(typeof record.sourceClientId === 'string' ? { sourceClientId: record.sourceClientId } : {}),

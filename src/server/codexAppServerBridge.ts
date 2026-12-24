@@ -60,6 +60,7 @@ import {
   resolveRipgrepCommand,
 } from '../commandResolution.js'
 import type { CollaborationModeKind, ReasoningEffort } from '../types/codex.js'
+import { normalizeQueuedSettings, normalizeReasoningEffort, type ModelSettings } from '../modelCapabilities.js'
 import { isAbsoluteLikePath } from '../pathUtils.js'
 
 type JsonRpcCall = {
@@ -6527,7 +6528,7 @@ async function writePinnedThreadIds(threadIds: string[]): Promise<void> {
 const FIRST_LAUNCH_PLUGINS_CARD_DISMISSED_KEY = 'first-launch-plugins-card-dismissed'
 const THREAD_QUEUE_STATE_KEY = 'thread-queue-state'
 
-type StoredQueuedMessage = {
+type StoredQueuedMessage = Partial<ModelSettings> & {
   id: string
   text: string
   imageUrls: string[]
@@ -6846,6 +6847,10 @@ export function buildTaskSnapshotResponse(
             ? { kind: 'queue', label: 'Queued', details: [`${queueDepth} message${queueDepth === 1 ? '' : 's'}`] }
             : { kind: 'idle', label: 'Completed', details: [] }
       }
+    } else if (itemType === 'sleep' && (event.method === 'item/started' || event.method === 'item/completed')) {
+      kind = 'activity'
+      label = event.method === 'item/started' ? 'Resting' : 'Thinking'
+      currentActivity = { kind: 'thinking', label, details: [] }
     } else if (event.method === 'item/started' && itemType === 'commandexecution') {
       state = state === 'starting' ? 'running' : state
       kind = 'command'
@@ -7048,6 +7053,7 @@ function normalizeStoredQueuedMessage(value: unknown): StoredQueuedMessage | nul
     imageUrls: normalizeStringArray(record.imageUrls),
     skills: normalizeNamedPathItems(record.skills),
     fileAttachments: normalizeFileAttachments(record.fileAttachments),
+    ...normalizeQueuedSettings(record),
     collaborationMode: record.collaborationMode === 'plan' ? 'plan' : 'default',
     createdAtIso: readNonEmptyString(record.createdAtIso) || new Date().toISOString(),
     sourceClientId: readNonEmptyString(record.sourceClientId),
@@ -7161,12 +7167,6 @@ async function enqueueThreadQueuedMessage(
   })
 }
 
-function normalizeReasoningEffort(value: unknown): ReasoningEffort | '' {
-  const allowed: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
-  return typeof value === 'string' && allowed.includes(value as ReasoningEffort)
-    ? (value as ReasoningEffort)
-    : ''
-}
 
 function normalizeCollaborationModeReasoningEffort(value: ReasoningEffort | '' | null | undefined): ReasoningEffort | null {
   return value && value.length > 0 ? value : null
@@ -8022,6 +8022,9 @@ export class AppServerProcess {
   private readonly notificationListeners = new Set<(value: AppServerNotification) => void>()
   private readonly pendingServerRequests = new Map<number, PendingServerRequest>()
   private readonly streamEventsByThreadId = new Map<string, StreamEventFrame[]>()
+  // Thread metadata omits the service tier on CLI 0.163. Keep only the
+  // confirmed tier, never the full settings (which also include permissions).
+  private readonly serviceTierByThreadId = new Map<string, string | null>()
   private readonly streamEventHistory: StreamEventFrame[] = []
   private streamEpoch = randomUUID()
   private nextStreamSeq = 0
@@ -8239,6 +8242,7 @@ export class AppServerProcess {
     this.streamEpoch = randomUUID()
     this.nextStreamSeq = 0
     this.streamEventsByThreadId.clear()
+    this.serviceTierByThreadId.clear()
     this.streamEventHistory.length = 0
     // All projections below are tied to the previous app-server generation.
     // Keeping them after a restart can resurrect an old turn, command item,
@@ -8393,10 +8397,22 @@ export class AppServerProcess {
     }
   }
 
+  private rememberServiceTier(id: string, tier: unknown): void {
+    if (!id || (typeof tier !== 'string' && tier !== null)) return
+    this.serviceTierByThreadId.delete(id)
+    this.serviceTierByThreadId.set(id, tier)
+    if (this.serviceTierByThreadId.size > 512) {
+      this.serviceTierByThreadId.delete(this.serviceTierByThreadId.keys().next().value as string)
+    }
+  }
+
   private emitNotification(notification: { method: string; params: unknown }): void {
     const frame = this.recordStreamEvent(notification)
     this.captureItemFromNotification(notification)
     const nThreadId = frame.threadId
+    if (notification.method === 'thread/settings/updated') {
+      this.rememberServiceTier(nThreadId, asRecord(asRecord(notification.params)?.threadSettings)?.serviceTier)
+    }
     if (nThreadId && notification.method === 'turn/started') {
       this.activeTurnThreadIds.add(nThreadId)
       this.cancelIdleWriterRelease()
@@ -8844,6 +8860,21 @@ export class AppServerProcess {
       invalidateThreadHistoryPages(this, readNonEmptyString(asRecord(params)?.threadId))
     }
     const result = await this.call(method, params)
+    if (method === 'thread/settings/update' || method === 'turn/start') {
+      const request = asRecord(params)
+      this.rememberServiceTier(readNonEmptyString(request?.threadId), request?.serviceTier)
+    } else if (method === 'thread/start' || method === 'thread/resume' || method === 'thread/read') {
+      const payload = asRecord(result)
+      const thread = asRecord(payload?.thread)
+      const id = readNonEmptyString(thread?.id)
+      const tier = payload && 'serviceTier' in payload ? payload.serviceTier : thread?.serviceTier
+      if (method === 'thread/read' && thread && tier === undefined && this.serviceTierByThreadId.has(id)) {
+        const enriched = { ...payload, thread: { ...thread, serviceTier: this.serviceTierByThreadId.get(id) } }
+        if (asRecord(params)?.includeTurns !== true) this.rememberThreadSummaries(enriched)
+        return enriched
+      }
+      this.rememberServiceTier(id, tier)
+    }
     if (method === 'thread/rollback' || method === 'thread/archive') {
       invalidateThreadHistoryPages(this, readNonEmptyString(asRecord(params)?.threadId))
     }
@@ -9305,7 +9336,14 @@ export class BackendQueueProcessor {
     }
 
     try {
-      const settings = await this.resolveCollaborationModeSettings(turn.message.collaborationMode)
+      // New clients capture the exact selection at enqueue time. Only legacy
+      // entries without a model need a global config lookup during draining.
+      const settings = turn.message.model
+        ? { model: turn.message.model, reasoningEffort: turn.message.effort || null }
+        : await this.resolveCollaborationModeSettings(turn.message.collaborationMode)
+      if (turn.message.model) params.model = turn.message.model
+      if (turn.message.effort) params.effort = turn.message.effort
+      if (turn.message.serviceTier !== undefined) params.serviceTier = turn.message.serviceTier
       params.collaborationMode = {
         mode: turn.message.collaborationMode,
         settings: {
@@ -10207,7 +10245,7 @@ export function createCodexBridgeMiddleware(options: { passwordConfigured?: bool
                 throw error
               }
             }
-          } else if (rpcThreadId && ['turn/steer', 'turn/interrupt', 'thread/rollback'].includes(body.method)) {
+          } else if (rpcThreadId && ['turn/steer', 'turn/interrupt', 'thread/rollback', 'thread/settings/update'].includes(body.method)) {
             rpcResult = await threadBroker.runExclusive(
               rpcThreadId,
               async () => {
@@ -10592,7 +10630,13 @@ export function createCodexBridgeMiddleware(options: { passwordConfigured?: bool
               sessionActivity,
               resolveTaskWriterClient(threadId, sessionActivity, appServer, threadBroker),
             )
-            setJson(res, 200, { ...cachedRecord, ...taskSnapshot })
+            // Settings can change without appending any turns or changing file size.
+            const cachedThread = asRecord(cachedRecord?.thread)
+            setJson(res, 200, {
+              ...cachedRecord,
+              thread: { ...cachedThread, ...thread, turns: cachedThread?.turns ?? rawTurns },
+              ...taskSnapshot,
+            })
             return
           }
 

@@ -978,7 +978,8 @@
                   :cwd="composerCwd"
                   :collaboration-modes="availableCollaborationModes"
                   :selected-collaboration-mode="selectedCollaborationMode"
-                  :models="availableModelIds" :selected-model="composerSelectedModelId"
+                  :models="composerModels ?? []"
+                  :models-loaded="composerModels !== undefined" :capabilities="modelCapabilities[composerSelectedModelId]" :selected-model="composerSelectedModelId"
                   :selected-reasoning-effort="selectedReasoningEffort"
                   :selected-speed-mode="selectedSpeedMode"
                   :is-updating-speed-mode="isUpdatingSpeedMode"
@@ -1065,7 +1066,8 @@
                     :cwd="composerCwd"
                     :collaboration-modes="availableCollaborationModes"
                     :selected-collaboration-mode="selectedCollaborationMode"
-                    :models="availableModelIds"
+                    :models="composerModels ?? []"
+                    :models-loaded="composerModels !== undefined" :capabilities="modelCapabilities[composerSelectedModelId]"
                     :selected-model="composerSelectedModelId"
                     :selected-reasoning-effort="selectedReasoningEffort"
                     :selected-speed-mode="selectedSpeedMode"
@@ -1574,11 +1576,12 @@ const {
   selectedThreadId,
   selectedForkStatusByTurnId,
   availableCollaborationModes,
-  availableModelIds,
+  modelCapabilities,
+  modelIdsByProvider,
+  readProviderIdForThread,
+  readSettings,
+  speedMode,
   selectedCollaborationMode,
-  selectedModelId,
-  selectedReasoningEffort,
-  selectedSpeedMode,
   codexCliMissingError,
   installedSkills,
   accountRateLimitSnapshots,
@@ -1616,7 +1619,6 @@ const {
   reorderQueuedMessage,
   steerQueuedMessage,
   setSelectedCollaborationMode,
-  readModelIdForThread,
   setSelectedModelIdForThread,
 
   setSelectedReasoningEffort,
@@ -1974,7 +1976,11 @@ const latestUserTurnId = computed(() => {
 })
 const liveOverlay = computed(() => selectedLiveOverlay.value)
 const composerThreadContextId = computed(() => (isHomeRoute.value ? '__new-thread__' : selectedThreadId.value))
-const composerSelectedModelId = computed(() => readModelIdForThread(composerThreadContextId.value))
+const composerSettings = computed(() => readSettings(composerThreadContextId.value))
+const composerSelectedModelId = computed(() => composerSettings.value.model)
+const composerModels = computed(() => modelIdsByProvider.value[readProviderIdForThread(composerThreadContextId.value)])
+const selectedReasoningEffort = computed(() => composerSettings.value.effort)
+const selectedSpeedMode = computed(() => speedMode(composerSettings.value))
 const selectedThreadPendingRequest = computed<UiServerRequest | null>(() => {
   const rows = selectedThreadServerRequests.value
   return rows.length > 0 ? rows[rows.length - 1] : null
@@ -4964,11 +4970,11 @@ function onSelectModel(modelId: string): void {
 }
 
 function onSelectReasoningEffort(effort: ReasoningEffort | ''): void {
-  setSelectedReasoningEffort(effort)
+  setSelectedReasoningEffort(effort, composerThreadContextId.value)
 }
 
 function onSelectSpeedMode(mode: SpeedMode): void {
-  void updateSelectedSpeedMode(mode)
+  void updateSelectedSpeedMode(mode, composerThreadContextId.value)
 }
 
 async function onInterruptTurn(): Promise<void> {

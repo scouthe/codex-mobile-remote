@@ -29,7 +29,10 @@ import {
   removeQueuedThreadMessage,
   reorderQueuedThreadMessage,
   getWorkspaceRootsState,
-  setCodexSpeedMode,
+  getModelCapabilities,
+  invalidateModelCatalog,
+  updateThreadModelSettings,
+  type StoredQueuedMessage,
   setThreadGoal,
   setWorkspaceRootsState,
   getThreadTitleCache,
@@ -40,6 +43,7 @@ import {
   startThread,
   subscribeCodexNotifications,
   startThreadTurn,
+  steerThreadTurn,
   type RpcNotification,
   type SkillInfo,
   type ThreadLiveState,
@@ -75,6 +79,10 @@ import type {
   TaskWriterIdentity,
 } from '../types/task'
 import { reduceTaskSnapshot } from '../task/taskStateReducer'
+import {
+  availableEfforts, compatibleEffort, latestModelIds, normalizeReasoningEffort,
+  type ModelCapabilities, type ModelSettings,
+} from '../modelCapabilities'
 import { getPathParent, isProjectlessChatPath, normalizePathForUi, toProjectName } from '../pathUtils.js'
 import {
   isAndroidConversationCacheEnabled,
@@ -135,11 +143,8 @@ const RECENT_THREAD_GOAL_LOAD_REUSE_MS = 2000
 const THREAD_STATUS_POLL_INTERVAL_MS = 1500
 const FAST_THREAD_BACKGROUND_HYDRATION_DELAY_MS = 300
 const RECENT_SKILLS_LOAD_REUSE_MS = 2000
-const REASONING_EFFORT_OPTIONS: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
 const GLOBAL_SERVER_REQUEST_SCOPE = '__global__'
-const MODEL_FALLBACK_ID = 'gpt-5.4-mini'
 const AUTO_RETRY_DELAYS_MS = [10_000, 20_000, 40_000]
-const OPENCODE_ZEN_DEFAULT_MODEL = 'big-pickle'
 const CODEX_CLI_MISSING_MESSAGE = 'Codex CLI not found. Install @openai/codex or set CODEXUI_CODEX_COMMAND.'
 const ACTIVE_TASK_STATES = new Set<TaskSnapshot['state']>([
   'queued',
@@ -324,16 +329,6 @@ function loadSelectedModelMap(): Record<string, string> {
     next[NEW_THREAD_COLLABORATION_MODE_CONTEXT] = legacyModelId
   }
   return next
-}
-
-function readSelectedModel(
-  state: Record<string, string>,
-  threadId: string,
-): string {
-  const contextId = toThreadContextId(threadId)
-  const contextModelId = normalizeStoredModelId(state[contextId])
-  if (contextModelId) return contextModelId
-  return normalizeStoredModelId(state[NEW_THREAD_COLLABORATION_MODE_CONTEXT])
 }
 
 function saveSelectedModelMap(state: Record<string, string>): void {
@@ -1556,27 +1551,13 @@ export function useDesktopState() {
   // consume this authoritative snapshot without inferring `inProgress`.
   const taskSnapshotsByThreadId = ref<Record<string, TaskSnapshot>>({})
   type FileAttachment = { label: string; path: string; fsPath: string }
-  type QueuedMessage = {
-    id: string
+  type QueuedMessage = StoredQueuedMessage
+  type PendingTurnRequest = ModelSettings & {
     text: string
     imageUrls: string[]
     skills: Array<{ name: string; path: string }>
     fileAttachments: FileAttachment[]
     collaborationMode: CollaborationModeKind
-    createdAtIso?: string
-    sourceClientId?: string
-    status?: 'queued' | 'processing' | 'failed'
-    attempts?: number
-    lastError?: string
-  }
-  type PendingTurnRequest = {
-    text: string
-    imageUrls: string[]
-    skills: Array<{ name: string; path: string }>
-    fileAttachments: FileAttachment[]
-    effort: ReasoningEffort | ''
-    collaborationMode: CollaborationModeKind
-    fallbackRetried: boolean
     retryAttempt?: number
   }
   const queuedMessagesByThreadId = ref<Record<string, QueuedMessage[]>>({})
@@ -1597,7 +1578,16 @@ export function useDesktopState() {
     return generated
   })()
   const eventUnreadByThreadId = ref<Record<string, boolean>>({})
-  const availableModelIds = ref<string[]>([])
+  const modelIdsByProvider = ref<Record<string, string[]>>({})
+  const modelCapabilities = ref<Record<string, ModelCapabilities>>({})
+  const threadPreferences = ref<Record<string, Omit<ModelSettings, 'model'>>>({})
+  const defaultEffort = ref<ReasoningEffort | ''>('medium')
+  const defaultSpeed = ref<SpeedMode>('standard')
+  const previousEffort = new Map<string, ReasoningEffort>()
+  const pendingSettings = new Map<string, Promise<void>>()
+  const settingsRevision = new Map<string, number>()
+  let modelRefresh = 0
+  const availableModelIds = computed(() => modelIdsByProvider.value[readProviderIdForThread(selectedThreadId.value)] ?? [])
   const availableCollaborationModes = ref<CollaborationModeOption[]>([
     { value: 'default', label: 'Default' },
     { value: 'plan', label: 'Plan' },
@@ -1609,9 +1599,9 @@ export function useDesktopState() {
   const selectedCollaborationMode = ref<CollaborationModeKind>(
     readSelectedCollaborationMode(selectedCollaborationModeByContext.value, selectedThreadId.value),
   )
-  const selectedModelId = ref(readSelectedModel(selectedModelIdByContext.value, selectedThreadId.value))
-  const selectedReasoningEffort = ref<ReasoningEffort | ''>('medium')
-  const selectedSpeedMode = ref<SpeedMode>('standard')
+  const selectedModelId = computed(() => readModelIdForThread(selectedThreadId.value))
+  const selectedReasoningEffort = computed(() => readSettings(selectedThreadId.value).effort)
+  const selectedSpeedMode = computed<SpeedMode>(() => speedMode(readSettings(selectedThreadId.value)))
   const activeProviderId = ref('')
   const codexCliMissingError = ref('')
   const readStateByThreadId = ref<Record<string, string>>(loadReadStateMap())
@@ -1748,7 +1738,7 @@ export function useDesktopState() {
   const liveAgentMessagePhaseById = new Map<string, UiMessage['messagePhase']>()
   let shouldAutoScrollOnNextAgentEvent = false
   const pendingTurnStartsById = new Map<string, TurnStartedInfo>()
-  const fallbackRetryInFlightThreadIds = new Set<string>()
+  const retryInFlightThreadIds = new Set<string>()
   const turnRetryByThreadId = ref<Record<string, TurnRetryState>>({})
   const turnRetryTimerByThreadId = new Map<string, ReturnType<typeof setTimeout>>()
   let turnRetryTicker: ReturnType<typeof setInterval> | null = null
@@ -2329,43 +2319,61 @@ export function useDesktopState() {
     return ''
   }
 
+  function modelContext(threadId: string): string {
+    const id = toThreadContextId(threadId)
+    return isNewThreadContextId(id) ? toProviderModelContextId(activeProviderId.value) : id
+  }
+
   function readModelIdForThread(threadId: string): string {
-    const contextId = toThreadContextId(threadId)
-    if (contextId === NEW_THREAD_COLLABORATION_MODE_CONTEXT) {
-      const normalizedProviderId = normalizeProviderContextId(activeProviderId.value)
-      const providerContextId = toProviderModelContextId(normalizedProviderId)
-      const providerModelId = providerContextId
-        ? normalizeStoredModelId(selectedModelIdByContext.value[providerContextId])
-        : ''
-      if (providerModelId) return providerModelId
-    }
-    return readSelectedModel(selectedModelIdByContext.value, threadId).trim()
+    const provider = readProviderIdForThread(threadId)
+    const choices = modelIdsByProvider.value[provider]
+    const selected = normalizeStoredModelId(selectedModelIdByContext.value[modelContext(threadId)])
+    const preferred = normalizeStoredModelId(selectedModelIdByContext.value[toProviderModelContextId(provider)])
+    const candidates = [selected, preferred].filter(Boolean)
+    if (!choices) return candidates.find(id => latestModelIds([id]).length) ?? ''
+    return candidates.find(id => choices.includes(id)) ?? choices[0] ?? ''
   }
 
   function readProviderIdForThread(threadId: string): string {
-    const normalizedThreadId = threadId.trim()
-    if (!normalizedThreadId) return normalizeProviderContextId(activeProviderId.value)
-    return normalizeProviderContextId(threadModelProviderByThreadId.value[normalizedThreadId] ?? activeProviderId.value)
+    const id = toThreadContextId(threadId)
+    return normalizeProviderContextId(isNewThreadContextId(id)
+      ? activeProviderId.value
+      : threadModelProviderByThreadId.value[id] ?? activeProviderId.value)
   }
 
-  function ensureAvailableModelIds(...modelIds: string[]): void {
-    const nextModelIds = [...availableModelIds.value]
-    for (const modelId of modelIds) {
-      const normalizedModelId = modelId.trim()
-      if (normalizedModelId && !nextModelIds.includes(normalizedModelId)) {
-        nextModelIds.push(normalizedModelId)
-      }
-    }
-    if (!areStringArraysEqual(availableModelIds.value, nextModelIds)) {
-      availableModelIds.value = nextModelIds
-    }
+  function speedMode(settings: ModelSettings): SpeedMode {
+    return settings.serviceTier === 'priority' || settings.serviceTier === 'fast' ? 'fast' : 'standard'
   }
 
-  function readProviderCompatibleSelectedModel(modelId: string): string {
-    const normalizedModelId = modelId.trim()
-    if (availableModelIds.value.length === 0) return normalizedModelId
-    if (normalizedModelId && availableModelIds.value.includes(normalizedModelId)) return normalizedModelId
-    return availableModelIds.value[0] ?? ''
+  function readSettings(threadId: string): ModelSettings {
+    const model = readModelIdForThread(threadId)
+    const capabilities = modelCapabilities.value[model]
+    const context = modelContext(threadId)
+    const preferences = threadPreferences.value[context]
+    const requested = preferences?.effort || defaultEffort.value
+    const effort = compatibleEffort(requested === 'persistent' && !capabilities?.efforts.includes('persistent')
+      ? previousEffort.get(context) ?? 'medium' : requested, capabilities)
+    // Omission inherits the server's tier. Only explicit changes clear it.
+    const tier = preferences?.serviceTier !== undefined
+      ? preferences.serviceTier
+      : defaultSpeed.value === 'fast' ? capabilities?.fastTier : undefined
+    const isFast = tier === 'fast' || tier === 'priority'
+    const serviceTier = isFast && capabilities ? capabilities.fastTier ?? null : tier
+    return { model, effort, ...(serviceTier !== undefined ? { serviceTier } : {}) }
+  }
+
+  function rememberModel(threadId: string, modelId: string): void {
+    const key = modelContext(threadId)
+    if (!modelId || selectedModelIdByContext.value[key] === modelId) return
+    const next = cloneStringKeyedRecord(selectedModelIdByContext.value)
+    next[key] = modelId
+    if (isNewThreadContextId(toThreadContextId(threadId))) delete next[NEW_THREAD_COLLABORATION_MODE_CONTEXT]
+    selectedModelIdByContext.value = next
+    saveSelectedModelMap(next)
+  }
+
+  function setThreadModelId(threadId: string, modelId: string): void {
+    if (threadId && latestModelIds([modelId]).length) rememberModel(threadId, modelId)
   }
 
   function setSelectedThreadId(nextThreadId: string, options: { persist?: boolean } = {}): void {
@@ -2374,7 +2382,6 @@ export function useDesktopState() {
     if (options.persist !== false) {
       saveSelectedThreadId(nextThreadId)
     }
-    selectedModelId.value = readProviderCompatibleSelectedModel(readModelIdForThread(nextThreadId))
     selectedCollaborationMode.value = readSelectedCollaborationMode(
       selectedCollaborationModeByContext.value,
       nextThreadId,
@@ -2384,59 +2391,69 @@ export function useDesktopState() {
     shouldAutoScrollOnNextAgentEvent = false
   }
 
-  function setSelectedModelIdForThread(threadId: string, modelId: string): void {
-    const normalizedModelId = modelId.trim()
-    const contextId = toThreadContextId(threadId)
-    const normalizedProviderId = normalizeProviderContextId(activeProviderId.value)
-    const providerContextId =
-      contextId === NEW_THREAD_COLLABORATION_MODE_CONTEXT
-        ? toProviderModelContextId(normalizedProviderId)
-        : ''
-    const selectedContextId = providerContextId || contextId
-    if (normalizedModelId) {
-      const nextModelMap = cloneStringKeyedRecord(selectedModelIdByContext.value)
-      nextModelMap[selectedContextId] = normalizedModelId
-      if (providerContextId) {
-        delete nextModelMap[contextId]
-      }
-      selectedModelIdByContext.value = nextModelMap
-    } else {
-      let nextModelMap = omitStringKeyedRecordKey(selectedModelIdByContext.value, selectedContextId)
-      if (providerContextId) {
-        nextModelMap = omitStringKeyedRecordKey(nextModelMap, contextId)
-      }
-      selectedModelIdByContext.value = nextModelMap
+  function receiveSettings(threadId: string, data: {
+    model?: string; modelProvider?: string; reasoningEffort?: unknown; serviceTier?: string | null
+  }): void {
+    if (data.modelProvider) setThreadModelProviderId(threadId, data.modelProvider)
+    if (data.model) setThreadModelId(threadId, data.model)
+    const effort = normalizeReasoningEffort(data.reasoningEffort)
+    if (!effort && data.serviceTier === undefined) return
+    const previous = threadPreferences.value[threadId]
+    if (effort === 'persistent' && previous?.effort && previous.effort !== 'persistent') {
+      previousEffort.set(threadId, previous.effort)
     }
-    if (threadId.trim() === selectedThreadId.value) {
-      selectedModelId.value = readModelIdForThread(selectedThreadId.value)
-      ensureAvailableModelIds(selectedModelId.value)
-    } else {
-      ensureAvailableModelIds(normalizedModelId)
+    threadPreferences.value[threadId] = {
+      effort: effort || previous?.effort || '',
+      serviceTier: data.serviceTier !== undefined ? data.serviceTier : previous?.serviceTier,
     }
-    saveSelectedModelMap(selectedModelIdByContext.value)
+  }
+
+  function changeSettings(threadId: string, next: ModelSettings): Promise<void> {
+    const key = modelContext(threadId)
+    const before = readSettings(threadId)
+    if (!next.model || !next.effort) return Promise.resolve()
+    if (next.effort === 'persistent' && before.effort && before.effort !== 'persistent') {
+      previousEffort.set(key, before.effort)
+    }
+    rememberModel(threadId, next.model)
+    threadPreferences.value[key] = { effort: next.effort, serviceTier: next.serviceTier }
+    if (isNewThreadContextId(toThreadContextId(threadId))) return Promise.resolve()
+
+    // Serialize rapid selections per thread, never across unrelated chats.
+    const revision = (settingsRevision.get(key) ?? 0) + 1
+    settingsRevision.set(key, revision)
+    const write = (pendingSettings.get(key) ?? Promise.resolve()).then(async () => {
+      if (settingsRevision.get(key) !== revision) return
+      try {
+        await updateThreadModelSettings(key, next)
+      } catch (cause) {
+        if (settingsRevision.get(key) !== revision) return
+        error.value = cause instanceof Error ? cause.message : 'Failed to update thread settings'
+        // Older servers still accept the selection on turn/start.
+      }
+    }).finally(() => {
+      if (pendingSettings.get(key) === write) pendingSettings.delete(key)
+    })
+    pendingSettings.set(key, write)
+    return write
+  }
+
+  function setSelectedModelIdForThread(threadId: string, model: string): void {
+    if (!modelIdsByProvider.value[readProviderIdForThread(threadId)]?.includes(model)) return
+    const current = readSettings(threadId)
+    if (current.model === model) return
+    const capabilities = modelCapabilities.value[model]
+    const effort = current.effort === 'persistent' && !capabilities?.efforts.includes('persistent')
+      ? previousEffort.get(modelContext(threadId)) ?? 'medium' : current.effort
+    void changeSettings(threadId, {
+      model,
+      effort: compatibleEffort(effort, capabilities),
+      serviceTier: speedMode(current) === 'fast' ? capabilities?.fastTier ?? null : current.serviceTier,
+    })
   }
 
   function setSelectedModelId(modelId: string): void {
     setSelectedModelIdForThread(selectedThreadId.value, modelId)
-  }
-
-  function setThreadModelId(threadId: string, modelId: string): void {
-    const normalizedThreadId = threadId.trim()
-    if (!normalizedThreadId) return
-
-    const normalizedModelId = modelId.trim()
-    if (normalizedModelId) {
-      const nextModelMap = cloneStringKeyedRecord(selectedModelIdByContext.value)
-      nextModelMap[normalizedThreadId] = normalizedModelId
-      selectedModelIdByContext.value = nextModelMap
-    } else {
-      selectedModelIdByContext.value = omitStringKeyedRecordKey(selectedModelIdByContext.value, normalizedThreadId)
-    }
-    ensureAvailableModelIds(normalizedModelId)
-    if (selectedThreadId.value === normalizedThreadId) {
-      selectedModelId.value = readModelIdForThread(selectedThreadId.value)
-    }
-    saveSelectedModelMap(selectedModelIdByContext.value)
   }
 
   function setThreadModelProviderId(threadId: string, providerId: string): void {
@@ -2452,23 +2469,6 @@ export function useDesktopState() {
     } else if (threadModelProviderByThreadId.value[normalizedThreadId]) {
       threadModelProviderByThreadId.value = omitKey(threadModelProviderByThreadId.value, normalizedThreadId)
     }
-  }
-
-  function resolveThreadModelForProvider(threadId: string, modelId: string, providerId: string): string {
-    const normalizedModelId = modelId.trim()
-    const normalizedProviderId = normalizeProviderContextId(providerId)
-    if (normalizedProviderId !== 'opencode-zen') {
-      return normalizedModelId
-    }
-
-    const previousThreadModel = readModelIdForThread(threadId).trim()
-    if (previousThreadModel && !/^gpt-/i.test(previousThreadModel)) {
-      return previousThreadModel
-    }
-    if (normalizedModelId && !/^gpt-/i.test(normalizedModelId)) {
-      return normalizedModelId
-    }
-    return OPENCODE_ZEN_DEFAULT_MODEL
   }
 
   function setThreadTokenUsage(threadId: string, usage: UiThreadTokenUsage | null): void {
@@ -2521,15 +2521,6 @@ export function useDesktopState() {
 
   function setCodexRateLimit(nextSnapshot: UiRateLimitSnapshot | null): void {
     codexRateLimit.value = nextSnapshot
-  }
-
-  async function applyFallbackModelSelection(threadId: string = selectedThreadId.value): Promise<void> {
-    if (threadId.trim()) {
-      setThreadModelId(threadId, MODEL_FALLBACK_ID)
-    } else {
-      setSelectedModelId(MODEL_FALLBACK_ID)
-    }
-    ensureAvailableModelIds(MODEL_FALLBACK_ID)
   }
 
   function setPendingTurnRequest(threadId: string, request: PendingTurnRequest): void {
@@ -2603,6 +2594,9 @@ export function useDesktopState() {
       imageUrls: [...pending.imageUrls],
       skills: pending.skills.map((skill) => ({ ...skill })),
       fileAttachments: pending.fileAttachments.map((file) => ({ ...file })),
+      model: pending.model,
+      effort: pending.effort,
+      serviceTier: pending.serviceTier,
       collaborationMode: pending.collaborationMode,
       createdAtIso: new Date().toISOString(),
       sourceClientId: queueClientId,
@@ -2650,84 +2644,10 @@ export function useDesktopState() {
 
 
 
-  async function retryPendingTurnWithFallback(threadId: string): Promise<void> {
-    if (fallbackRetryInFlightThreadIds.has(threadId)) return
-    const pending = pendingTurnRequestByThreadId.value[threadId]
-    if (!pending || pending.fallbackRetried) return
-
-    fallbackRetryInFlightThreadIds.add(threadId)
-    setPendingTurnRequest(threadId, {
-      ...pending,
-      fallbackRetried: true,
-    })
-
-    try {
-      await applyFallbackModelSelection(threadId)
-      // Remove the failed user turn before replaying on fallback model to avoid duplicated user messages.
-      try {
-        const rolledBackMessages = await rollbackThread(threadId, 1)
-        setPersistedMessagesForThread(threadId, rolledBackMessages)
-        clearLivePlansForThread(threadId)
-        setLiveAgentMessagesForThread(threadId, [])
-        clearLiveReasoningForThread(threadId)
-        if (liveCommandsByThreadId.value[threadId]) {
-          liveCommandsByThreadId.value = omitKey(liveCommandsByThreadId.value, threadId)
-        }
-      } catch {
-        // If rollback fails, continue with retry rather than dropping the turn.
-      }
-      setTurnErrorForThread(threadId, null)
-      error.value = ''
-      setTurnSummaryForThread(threadId, null)
-      setTurnActivityForThread(threadId, {
-        label: 'Thinking',
-        details: buildPendingTurnDetails(MODEL_FALLBACK_ID, pending.effort, pending.collaborationMode),
-      })
-      setThreadInProgress(threadId, true)
-
-      if (resumedThreadById.value[threadId] !== true) {
-        const resumedThread = await resumeThread(threadId)
-        if (resumedThread.model) {
-          setThreadModelId(threadId, resolveThreadModelForProvider(threadId, resumedThread.model, resumedThread.modelProvider))
-        }
-        if (resumedThread.modelProvider) {
-          setThreadModelProviderId(threadId, resumedThread.modelProvider)
-        }
-        resumedThreadById.value = {
-          ...resumedThreadById.value,
-          [threadId]: true,
-        }
-      }
-
-      await startThreadTurn(
-        threadId,
-        pending.text,
-        pending.imageUrls,
-        MODEL_FALLBACK_ID,
-        pending.effort || undefined,
-        pending.skills.length > 0 ? pending.skills : undefined,
-        pending.fileAttachments,
-        pending.collaborationMode,
-      )
-
-      scheduleRateLimitRefresh()
-      pendingThreadMessageRefresh.add(threadId)
-      await syncFromNotifications()
-    } catch (unknownError) {
-      const errorMessage = unknownError instanceof Error ? unknownError.message : 'Unknown application error'
-      setTurnErrorForThread(threadId, errorMessage)
-      error.value = errorMessage
-      setThreadInProgress(threadId, false)
-      setTurnActivityForThread(threadId, null)
-    } finally {
-      fallbackRetryInFlightThreadIds.delete(threadId)
-    }
-  }
-
   async function retryPendingTurn(threadId: string): Promise<void> {
     const state = turnRetryByThreadId.value[threadId]
     const pending = pendingTurnRequestByThreadId.value[threadId]
-    if (!state || !pending || fallbackRetryInFlightThreadIds.has(threadId)) return
+    if (!state || !pending || retryInFlightThreadIds.has(threadId)) return
 
     clearTurnRetry(threadId)
     setTurnActivityForThread(threadId, {
@@ -2736,7 +2656,7 @@ export function useDesktopState() {
     })
     setThreadInProgress(threadId, true)
     setTurnErrorForThread(threadId, null)
-    fallbackRetryInFlightThreadIds.add(threadId)
+    retryInFlightThreadIds.add(threadId)
 
     try {
       // A failed turn normally leaves its user message in the session. Roll
@@ -2765,6 +2685,7 @@ export function useDesktopState() {
         pending.collaborationMode,
         true,
         state.attempt,
+        pending,
       )
       scheduleRateLimitRefresh()
       pendingThreadMessageRefresh.add(threadId)
@@ -2779,7 +2700,7 @@ export function useDesktopState() {
         clearPendingTurnRequest(threadId)
       }
     } finally {
-      fallbackRetryInFlightThreadIds.delete(threadId)
+      retryInFlightThreadIds.delete(threadId)
     }
   }
 
@@ -2835,29 +2756,23 @@ export function useDesktopState() {
     }
   }
 
-  function setSelectedReasoningEffort(effort: ReasoningEffort | ''): void {
-    if (effort && !REASONING_EFFORT_OPTIONS.includes(effort)) {
-      return
-    }
-    selectedReasoningEffort.value = effort
+  function setSelectedReasoningEffort(effort: ReasoningEffort | '', threadId = selectedThreadId.value): void {
+    const current = readSettings(threadId)
+    const capabilities = modelCapabilities.value[current.model]
+    if (!effort || !availableEfforts(capabilities).includes(effort)) return
+    const selected = current.effort === 'persistent' && effort === 'persistent'
+      ? compatibleEffort(previousEffort.get(modelContext(threadId)) ?? 'medium', capabilities)
+      : effort
+    void changeSettings(threadId, { ...current, effort: selected })
   }
 
-  async function updateSelectedSpeedMode(mode: SpeedMode): Promise<void> {
-    const nextMode: SpeedMode = mode === 'fast' ? 'fast' : 'standard'
-    if (isUpdatingSpeedMode.value || selectedSpeedMode.value === nextMode) {
-      return
-    }
-
-    const previousMode = selectedSpeedMode.value
-    selectedSpeedMode.value = nextMode
+  async function updateSelectedSpeedMode(mode: SpeedMode, threadId = selectedThreadId.value): Promise<void> {
+    const current = readSettings(threadId)
+    const tier = modelCapabilities.value[current.model]?.fastTier
+    if (!tier || isUpdatingSpeedMode.value || speedMode(current) === mode) return
     isUpdatingSpeedMode.value = true
-    error.value = ''
-
     try {
-      await setCodexSpeedMode(nextMode)
-    } catch (unknownError) {
-      selectedSpeedMode.value = previousMode
-      error.value = unknownError instanceof Error ? unknownError.message : 'Failed to update Fast mode'
+      await changeSettings(threadId, { ...current, serviceTier: mode === 'fast' ? tier : null })
     } finally {
       isUpdatingSpeedMode.value = false
     }
@@ -2888,85 +2803,53 @@ export function useDesktopState() {
   }
 
   async function refreshModelPreferences(options?: { providerChanged?: boolean; includeProviderModels?: boolean }): Promise<void> {
-    codexCliMissingError.value = ''
+    const revision = ++modelRefresh
+    if (options?.providerChanged) {
+      invalidateModelCatalog()
+      modelIdsByProvider.value = {}
+      modelCapabilities.value = {}
+    }
+    // Provider-backed menus must not wait for the official capability list.
+    void getModelCapabilities().then(models => {
+      if (revision !== modelRefresh) return
+      modelCapabilities.value = Object.fromEntries(models.map(model => [model.id, model]))
+    }).catch(() => { /* Legacy servers can still use the basic effort options. */ })
     try {
-      const currentConfig = await getCurrentModelConfig()
-      const normalizedConfiguredModelId = currentConfig.model.trim()
-      const normalizedProviderId = normalizeProviderContextId(currentConfig.providerId)
-      activeProviderId.value = normalizedProviderId
-      const targetProviderId = readProviderIdForThread(selectedThreadId.value)
-      const isProviderBacked = targetProviderId !== 'codex'
-      const normalizedSelectedModelId = readModelIdForThread(selectedThreadId.value)
-      const modelIds = await getAvailableModelIds({
-        includeProviderModels: isProviderBacked || options?.includeProviderModels !== false,
-        requireProviderModels: isProviderBacked,
-        providerId: isProviderBacked ? targetProviderId : undefined,
+      const config = await getCurrentModelConfig()
+      if (revision !== modelRefresh) return
+      const provider = normalizeProviderContextId(config.providerId)
+      activeProviderId.value = provider
+      // Sustained execution is an explicit choice, never a fallback for another thread.
+      defaultEffort.value = config.reasoningEffort && config.reasoningEffort !== 'persistent'
+        ? config.reasoningEffort : 'medium'
+      defaultSpeed.value = config.speedMode
+      const target = readProviderIdForThread(selectedThreadId.value)
+      const providerBacked = target !== 'codex'
+      const ids = await getAvailableModelIds({
+        includeProviderModels: providerBacked || options?.includeProviderModels !== false,
+        requireProviderModels: providerBacked,
+        providerId: providerBacked ? target : undefined,
       })
-      const providerModelContextId = toProviderModelContextId(targetProviderId)
-      const providerScopedModelId = providerModelContextId
-        ? normalizeStoredModelId(selectedModelIdByContext.value[providerModelContextId])
-        : ''
-      const nextModelIds = [...modelIds]
-      if (
-        !options?.providerChanged
-        && isProviderBacked
-        && targetProviderId === normalizedProviderId
-        && normalizedConfiguredModelId
-        && !nextModelIds.includes(normalizedConfiguredModelId)
-      ) {
-        nextModelIds.push(normalizedConfiguredModelId)
-      }
-      availableModelIds.value = nextModelIds
-
-      const currentModelInNewList = normalizedSelectedModelId && modelIds.includes(normalizedSelectedModelId)
-      if (!normalizedSelectedModelId || !currentModelInNewList || options?.providerChanged) {
-        if (options?.providerChanged && nextModelIds.length > 0) {
-          if (providerScopedModelId && modelIds.includes(providerScopedModelId)) {
-            setSelectedModelId(providerScopedModelId)
-          } else if (targetProviderId === normalizedProviderId && normalizedConfiguredModelId && nextModelIds.includes(normalizedConfiguredModelId)) {
-            setSelectedModelId(normalizedConfiguredModelId)
-          } else {
-            setSelectedModelId(nextModelIds[0])
-          }
-        } else if (targetProviderId === normalizedProviderId && normalizedConfiguredModelId && nextModelIds.includes(normalizedConfiguredModelId)) {
-          setSelectedModelId(currentConfig.model)
-        } else if (nextModelIds.length > 0) {
-          setSelectedModelId(nextModelIds[0])
-        } else {
-          setSelectedModelId('')
+      if (revision !== modelRefresh) return
+      const configured = config.model.trim()
+      if (provider !== target && !modelIdsByProvider.value[provider]) {
+        const defaults = latestModelIds([configured])
+        if (defaults.length) {
+          modelIdsByProvider.value[provider] = defaults
+          rememberModel('', configured)
         }
-      } else if (selectedModelId.value.trim() !== normalizedSelectedModelId) {
-        setSelectedModelId(normalizedSelectedModelId)
       }
-      if (providerModelContextId && selectedModelId.value.trim().length > 0) {
-        const nextModelMap = cloneStringKeyedRecord(selectedModelIdByContext.value)
-        nextModelMap[providerModelContextId] = selectedModelId.value.trim()
-        const activeProviderModelContextId = toProviderModelContextId(normalizedProviderId)
-        if (
-          activeProviderModelContextId
-          && activeProviderModelContextId !== providerModelContextId
-          && normalizedConfiguredModelId
-        ) {
-          nextModelMap[activeProviderModelContextId] = normalizedConfiguredModelId
-        }
-        selectedModelIdByContext.value = nextModelMap
-        saveSelectedModelMap(selectedModelIdByContext.value)
+      const choices = latestModelIds(ids.length || target !== provider ? ids : [configured])
+      modelIdsByProvider.value[target] = choices
+      if (target === provider && choices.length) {
+        const saved = selectedModelIdByContext.value[toProviderModelContextId(provider)]
+        const preferred = [saved, configured].find(id => choices.includes(id))
+        rememberModel('', preferred ?? choices[0])
       }
-
-      if (
-        currentConfig.reasoningEffort &&
-        REASONING_EFFORT_OPTIONS.includes(currentConfig.reasoningEffort)
-      ) {
-        selectedReasoningEffort.value = currentConfig.reasoningEffort
-      }
-      selectedSpeedMode.value = currentConfig.speedMode
-    } catch (unknownError) {
-      if (isCodexCliMissingError(unknownError)) {
-        codexCliMissingError.value = CODEX_CLI_MISSING_MESSAGE
-      } else {
-        codexCliMissingError.value = ''
-      }
-      // Keep chat UI usable even if model metadata is temporarily unavailable.
+      codexCliMissingError.value = ''
+    } catch (cause) {
+      if (revision !== modelRefresh) return
+      codexCliMissingError.value = isCodexCliMissingError(cause) ? CODEX_CLI_MISSING_MESSAGE : ''
     }
   }
 
@@ -3142,10 +3025,16 @@ export function useDesktopState() {
     if (currentThreadId) {
       activeThreadIds.add(currentThreadId)
     }
+    threadPreferences.value = pruneThreadContextStateMap(threadPreferences.value, activeThreadIds)
+    for (const id of settingsRevision.keys()) {
+      if (!activeThreadIds.has(id) && !pendingSettings.has(id)) settingsRevision.delete(id)
+    }
+    for (const id of previousEffort.keys()) {
+      if (!activeThreadIds.has(id) && !id.startsWith(NEW_THREAD_PROVIDER_MODEL_CONTEXT_PREFIX)) previousEffort.delete(id)
+    }
     const nextSelectedModelMap = pruneThreadContextStateMap(selectedModelIdByContext.value, activeThreadIds)
     if (nextSelectedModelMap !== selectedModelIdByContext.value) {
       selectedModelIdByContext.value = nextSelectedModelMap
-      selectedModelId.value = readProviderCompatibleSelectedModel(readModelIdForThread(selectedThreadId.value))
       saveSelectedModelMap(nextSelectedModelMap)
     }
     const nextSelectedCollaborationModeMap = pruneThreadContextStateMap(
@@ -4266,6 +4155,11 @@ export function useDesktopState() {
     const threadId = extractThreadIdFromNotification(notification)
     if (!threadId) return null
 
+    if ((notification.method === 'item/started' || notification.method === 'item/completed')
+      && asRecord(asRecord(notification.params)?.item)?.type === 'sleep') {
+      return { threadId, activity: { label: notification.method === 'item/started' ? 'Resting' : 'Thinking', details: [] } }
+    }
+
     if (notification.method === 'turn/started') {
       return {
         threadId,
@@ -4915,6 +4809,20 @@ export function useDesktopState() {
       scheduleRateLimitRefresh()
     }
 
+    if (notification.method === 'thread/settings/updated') {
+      const params = asRecord(notification.params)
+      const id = readString(params?.threadId)
+      const settings = asRecord(params?.threadSettings)
+      if (!id || !settings || pendingSettings.has(id)) return
+      settingsRevision.set(id, (settingsRevision.get(id) ?? 0) + 1)
+      receiveSettings(id, {
+        model: readString(settings.model), modelProvider: readString(settings.modelProvider),
+        reasoningEffort: settings.effort,
+        serviceTier: settings.serviceTier === null ? null : readString(settings.serviceTier) || undefined,
+      })
+      return
+    }
+
     if (notification.method === 'thread/name/updated') {
       const params = asRecord(notification.params)
       const threadId = readString(params?.threadId)
@@ -4971,13 +4879,6 @@ export function useDesktopState() {
 
     const completedTurn = readTurnCompletedInfo(notification)
     const turnErrorMessage = readTurnErrorMessage(notification)
-    const completedThreadId = completedTurn?.threadId ?? extractThreadIdFromNotification(notification)
-    const completedThreadModelId = completedThreadId ? readModelIdForThread(completedThreadId) : ''
-    const shouldRetryWithFallback =
-      Boolean(completedThreadId) &&
-      Boolean(turnErrorMessage) &&
-      completedThreadModelId !== MODEL_FALLBACK_ID &&
-      isUnsupportedChatGptModelError(new Error(turnErrorMessage))
     if (completedTurn) {
       const pendingTurnRequest = pendingTurnRequestByThreadId.value[completedTurn.threadId]
       const startedTurnState = pendingTurnStartsById.get(completedTurn.turnId)
@@ -5004,7 +4905,7 @@ export function useDesktopState() {
       setThreadInProgress(completedTurn.threadId, false)
       setTurnActivityForThread(completedTurn.threadId, null)
       markThreadUnreadByEvent(completedTurn.threadId)
-      if (!shouldRetryWithFallback && !isRetryableTurnError(turnErrorMessage)) {
+      if (!isRetryableTurnError(turnErrorMessage)) {
         clearPendingTurnRequest(completedTurn.threadId)
         scheduleQueueStateRefresh(completedTurn.threadId)
       }
@@ -5016,9 +4917,7 @@ export function useDesktopState() {
         setTurnErrorForThread(failedThreadId, turnErrorMessage)
       }
       error.value = turnErrorMessage
-      if (failedThreadId && shouldRetryWithFallback) {
-        void retryPendingTurnWithFallback(failedThreadId)
-      } else if (failedThreadId && isRetryableTurnError(turnErrorMessage)) {
+      if (failedThreadId && isRetryableTurnError(turnErrorMessage)) {
         scheduleTurnRetry(failedThreadId, turnErrorMessage, completedTurn?.turnId ?? '')
       }
     } else if (completedTurn) {
@@ -5027,20 +4926,13 @@ export function useDesktopState() {
 
     if (notificationErrorState) {
       const errorThreadId = notificationThreadId
-      const errorThreadModelId = errorThreadId ? readModelIdForThread(errorThreadId) : selectedModelId.value.trim()
       if (errorThreadId) {
         setTurnErrorForThread(errorThreadId, notificationErrorState.message, {
           transient: notificationErrorState.transient,
         })
       }
       error.value = notificationErrorState.message
-      if (errorThreadModelId !== MODEL_FALLBACK_ID && isUnsupportedChatGptModelError(new Error(notificationErrorState.message))) {
-        if (errorThreadId) {
-          void retryPendingTurnWithFallback(errorThreadId)
-        } else {
-          void applyFallbackModelSelection()
-        }
-      } else if (errorThreadId && notificationErrorState.transient !== true && isRetryableTurnError(notificationErrorState.message)) {
+      if (errorThreadId && notificationErrorState.transient !== true && isRetryableTurnError(notificationErrorState.message)) {
         scheduleTurnRetry(errorThreadId, notificationErrorState.message)
       }
     }
@@ -5174,7 +5066,7 @@ export function useDesktopState() {
         setThreadInProgress(completedThreadId, false)
         setTurnActivityForThread(completedThreadId, null)
         markThreadUnreadByEvent(completedThreadId)
-        if (!shouldRetryWithFallback) {
+        if (!isRetryableTurnError(turnErrorMessage)) {
           clearPendingTurnRequest(completedThreadId)
           scheduleQueueStateRefresh(completedThreadId)
         }
@@ -5186,6 +5078,7 @@ export function useDesktopState() {
   function queueEventDrivenSync(notification: RpcNotification): void {
     if (
       notification.method === 'thread/tokenUsage/updated'
+      || notification.method === 'thread/settings/updated'
       || notification.method === 'thread/goal/updated'
       || notification.method === 'thread/goal/cleared'
     ) return
@@ -5784,6 +5677,7 @@ export function useDesktopState() {
       // the app-server's active-writer lock when a second device opens the
       // same in-progress thread.  Writes still resume explicitly in
       // startTurnForThread below, behind the server-side writer path.
+      const initialSettingsRevision = settingsRevision.get(threadId)
       let detail: Awaited<ReturnType<typeof getThreadDetail>> & Partial<ThreadLiveState>
       let liveStateErrorObserved = false
       let loadedFastSnapshot = false
@@ -5839,11 +5733,8 @@ export function useDesktopState() {
         }
       }
 
-      if (detail.modelProvider) {
-        setThreadModelProviderId(threadId, detail.modelProvider)
-      }
-      if (detail.model) {
-        setThreadModelId(threadId, resolveThreadModelForProvider(threadId, detail.model, detail.modelProvider))
+      if (!pendingSettings.has(threadId) && initialSettingsRevision === settingsRevision.get(threadId)) {
+        receiveSettings(threadId, detail)
       }
       const {
         messages: nextMessages,
@@ -6366,7 +6257,7 @@ export function useDesktopState() {
     const sourceThread = flattenThreads(sourceGroups.value).find((row) => row.id === sourceThreadId)
     const sourceCwd = sourceThread?.cwd?.trim() ?? ''
     const sourceTitle = sourceThread?.title?.trim() ?? 'Forked chat'
-    const selectedModel = readModelIdForThread(sourceThreadId)
+    const selectedModel = selectedModelIdByContext.value[sourceThreadId] ? readModelIdForThread(sourceThreadId) : ''
     error.value = ''
 
     try {
@@ -6512,6 +6403,8 @@ export function useDesktopState() {
     const nextText = text.trim()
     if (!threadId || (!nextText && imageUrls.length === 0 && fileAttachments.length === 0)) return
 
+    const settings = readSettings(threadId)
+    const modeAtSend = collaborationModeOverride ?? selectedCollaborationMode.value
     // A new user message supersedes any pending automatic retry for this
     // thread.  This prevents the old request from racing the new one.
     clearTurnRetry(threadId)
@@ -6520,6 +6413,10 @@ export function useDesktopState() {
       return
     }
 
+    if (!settings.model && modelIdsByProvider.value[readProviderIdForThread(threadId)]) {
+      error.value = 'No current Astra or Sol model is available.'
+      return
+    }
     const taskSnapshot = taskSnapshotsByThreadId.value[threadId]
     let isInProgress = isTaskActiveForThread(threadId)
     let shouldQueue = isInProgress || (taskSnapshot?.queueDepth ?? 0) > 0
@@ -6538,11 +6435,8 @@ export function useDesktopState() {
         imageUrls,
         skills,
         fileAttachments,
-        collaborationMode: collaborationModeOverride === 'plan'
-          ? 'plan'
-          : collaborationModeOverride === 'default'
-            ? 'default'
-            : selectedCollaborationMode.value,
+        ...settings,
+        collaborationMode: modeAtSend,
         createdAtIso: new Date().toISOString(),
         sourceClientId: queueClientId,
         status: 'queued' as const,
@@ -6582,33 +6476,19 @@ export function useDesktopState() {
       }
     }
 
-    if (isInProgress) {
-      if (mode === 'steer') {
+    if (isInProgress && mode === 'steer') {
+      const turnId = activeTurnIdByThreadId.value[threadId] || taskSnapshotsByThreadId.value[threadId]?.activeTurnId
+      try {
+        if (!turnId) throw new Error('Cannot steer without a confirmed active turn. Refresh and try again.')
+        await steerThreadTurn(threadId, turnId, nextText, imageUrls, skills, fileAttachments)
         updateTaskSnapshot({
           threadId,
-          notification: {
-            method: 'turn/steer',
-            params: { threadId },
-            atIso: new Date().toISOString(),
-          },
+          notification: { method: 'turn/steer', params: { threadId, turnId }, atIso: new Date().toISOString() },
         })
-      }
-      shouldAutoScrollOnNextAgentEvent = true
-      try {
-        await startTurnForThread(
-          threadId,
-          nextText,
-          imageUrls,
-          skills,
-          fileAttachments,
-          collaborationModeOverride,
-        )
-      } catch (unknownError) {
-        const errorMessage = unknownError instanceof Error ? unknownError.message : 'Unknown application error'
-        setTurnErrorForThread(threadId, errorMessage)
-        error.value = errorMessage
-        scheduleTurnRetry(threadId, errorMessage)
-        throw unknownError
+        shouldAutoScrollOnNextAgentEvent = true
+      } catch (cause) {
+        error.value = cause instanceof Error ? cause.message : 'Failed to steer the active turn'
+        throw cause
       }
       return
     }
@@ -6621,13 +6501,7 @@ export function useDesktopState() {
       {
         label: 'Thinking',
         details: buildPendingTurnDetails(
-          readModelIdForThread(threadId),
-          selectedReasoningEffort.value,
-          collaborationModeOverride === 'plan'
-            ? 'plan'
-            : collaborationModeOverride === 'default'
-              ? 'default'
-              : selectedCollaborationMode.value,
+          settings.model, settings.effort, modeAtSend,
         ),
       },
     )
@@ -6646,8 +6520,7 @@ export function useDesktopState() {
         imageUrls,
         skills,
         fileAttachments,
-        collaborationModeOverride,
-        true,
+        modeAtSend, true, undefined, settings,
       )
     } catch (unknownError) {
       shouldAutoScrollOnNextAgentEvent = false
@@ -6711,7 +6584,12 @@ export function useDesktopState() {
 
     const nextText = text.trim()
     const targetCwd = cwd.trim()
-    const selectedModel = readModelIdForThread(NEW_THREAD_COLLABORATION_MODE_CONTEXT).trim()
+    const settings = readSettings(NEW_THREAD_COLLABORATION_MODE_CONTEXT)
+    const selectedModel = settings.model
+    if (!selectedModel && modelIdsByProvider.value[readProviderIdForThread('')]) {
+      error.value = 'No current Astra or Sol model is available.'
+      return ''
+    }
     const selectedMode = selectedCollaborationMode.value
     if (!nextText && imageUrls.length === 0 && fileAttachments.length === 0) return ''
 
@@ -6720,25 +6598,13 @@ export function useDesktopState() {
     let threadId = ''
 
     try {
-      try {
-        const startedThread = await startThread(targetCwd || undefined, selectedModel || undefined)
-        threadId = startedThread.threadId
-        setThreadModelId(threadId, startedThread.model)
-        setThreadModelProviderId(threadId, startedThread.modelProvider || activeProviderId.value)
-        setSelectedCollaborationModeForThread(threadId, selectedMode)
-      } catch (unknownError) {
-        if (selectedModel && selectedModel !== MODEL_FALLBACK_ID && isUnsupportedChatGptModelError(unknownError)) {
-          await applyFallbackModelSelection()
-          const fallbackThread = await startThread(targetCwd || undefined, MODEL_FALLBACK_ID)
-          threadId = fallbackThread.threadId
-          setThreadModelId(threadId, fallbackThread.model)
-          setThreadModelProviderId(threadId, fallbackThread.modelProvider || activeProviderId.value)
-          setSelectedCollaborationModeForThread(threadId, selectedMode)
-        } else {
-          throw unknownError
-        }
-      }
+      const startedThread = await startThread(targetCwd || undefined, selectedModel || undefined)
+      threadId = startedThread.threadId
       if (!threadId) return ''
+      setThreadModelProviderId(threadId, startedThread.modelProvider || activeProviderId.value)
+      setThreadModelId(threadId, selectedModel || startedThread.model)
+      threadPreferences.value[threadId] = { effort: settings.effort, serviceTier: settings.serviceTier }
+      setSelectedCollaborationModeForThread(threadId, selectedMode)
 
       insertOptimisticThread(threadId, targetCwd, nextText || '[Image]')
       appendOptimisticUserMessage(threadId, nextText, imageUrls, skills, fileAttachments)
@@ -6766,7 +6632,7 @@ export function useDesktopState() {
       const capturedThreadId = threadId
       const capturedCwd = targetCwd || null
       const capturedPrompt = nextText
-      void startTurnForThread(threadId, nextText, imageUrls, skills, fileAttachments, selectedMode)
+      void startTurnForThread(threadId, nextText, imageUrls, skills, fileAttachments, selectedMode, true, undefined, settings)
         .catch((unknownError) => {
           shouldAutoScrollOnNextAgentEvent = false
           setThreadInProgress(threadId, false)
@@ -6807,8 +6673,9 @@ export function useDesktopState() {
     collaborationModeOverride?: CollaborationModeKind,
     allowQueueOnWriterConflict = false,
     retryAttempt?: number,
+    settings = readSettings(threadId),
   ): Promise<void> {
-    const reasoningEffort = selectedReasoningEffort.value
+    const { model, effort, serviceTier } = settings
     const collaborationMode = collaborationModeOverride === 'plan' ? 'plan' : collaborationModeOverride === 'default'
       ? 'default'
       : selectedCollaborationMode.value
@@ -6816,6 +6683,7 @@ export function useDesktopState() {
     const normalizedImageUrls = [...imageUrls]
     if (
       normalizedImageUrls.length === 0
+      && modelCapabilities.value[model]?.images !== false
       && shouldReuseAttachedImageFromPrompt(normalizedText)
     ) {
       const latestAttachedImageUrl = findLatestUserLocalImageUrl(threadId)
@@ -6831,18 +6699,14 @@ export function useDesktopState() {
       imageUrls: [...normalizedImageUrls],
       skills: normalizedSkills,
       fileAttachments: normalizedFileAttachments,
-      effort: reasoningEffort,
+      model, effort, serviceTier,
       collaborationMode,
-      fallbackRetried: false,
       retryAttempt,
     })
 
     try {
       if (resumedThreadById.value[threadId] !== true) {
         const resumedThread = await resumeThread(threadId)
-        if (resumedThread.model) {
-          setThreadModelId(threadId, resolveThreadModelForProvider(threadId, resumedThread.model, resumedThread.modelProvider))
-        }
         if (resumedThread.modelProvider) {
           setThreadModelProviderId(threadId, resumedThread.modelProvider)
         }
@@ -6851,47 +6715,10 @@ export function useDesktopState() {
           [threadId]: true,
         }
       }
-      const modelId = readModelIdForThread(threadId)
-
-      let startedTurnId = ''
-      try {
-        startedTurnId = await startThreadTurn(
-          threadId,
-          nextText,
-          normalizedImageUrls,
-          modelId || undefined,
-          reasoningEffort || undefined,
-          skills.length > 0 ? skills : undefined,
-          fileAttachments,
-          collaborationMode,
-        )
-      } catch (unknownError) {
-        if (modelId && modelId !== MODEL_FALLBACK_ID && isUnsupportedChatGptModelError(unknownError)) {
-          await applyFallbackModelSelection(threadId)
-          setPendingTurnRequest(threadId, {
-            text: normalizedText,
-            imageUrls: [...normalizedImageUrls],
-            skills: normalizedSkills,
-            fileAttachments: normalizedFileAttachments,
-            effort: reasoningEffort,
-            collaborationMode,
-            fallbackRetried: true,
-            retryAttempt,
-          })
-          startedTurnId = await startThreadTurn(
-            threadId,
-            nextText,
-            normalizedImageUrls,
-            MODEL_FALLBACK_ID,
-            reasoningEffort || undefined,
-            skills.length > 0 ? skills : undefined,
-            fileAttachments,
-            collaborationMode,
-          )
-        } else {
-          throw unknownError
-        }
-      }
+      const startedTurnId = await startThreadTurn(
+        threadId, nextText, normalizedImageUrls, model || undefined, effort || undefined,
+        skills.length > 0 ? skills : undefined, fileAttachments, collaborationMode, serviceTier,
+      )
 
       if (startedTurnId) {
         activeTurnIdByThreadId.value = {
@@ -7701,6 +7528,11 @@ export function useDesktopState() {
     selectedForkStatusByTurnId,
     availableCollaborationModes,
     availableModelIds,
+    modelCapabilities,
+    modelIdsByProvider,
+    readProviderIdForThread,
+    readSettings,
+    speedMode,
     selectedCollaborationMode,
     selectedModelId,
     selectedReasoningEffort,
