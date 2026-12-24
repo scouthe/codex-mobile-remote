@@ -50,6 +50,7 @@ import { handleZenProxyRequest } from './zenProxy.js'
 import { handleCustomEndpointProxyRequest } from './customEndpointProxy.js'
 import { ThreadTerminalManager } from './terminalManager.js'
 import { ThreadSessionBroker } from './threadSessionBroker.js'
+import { advanceTaskProgress, taskTimestamp, type TaskProgress } from '../task/taskProgress.js'
 import { readRecentReview, startIdleReview } from './threadReview.js'
 import { ThreadSessionActivityReader, type ThreadSessionActivity } from './threadSessionActivity.js'
 import { countTurnsFromTarget, invalidateThreadHistoryPages, readOfficialThreadPage } from './threadHistoryPager.js'
@@ -2218,6 +2219,7 @@ async function mergeSessionActivityIntoThreadListResult(
     return {
       ...itemRecord,
       inProgress: activity.inProgress,
+      ...(activity.inProgress && activity.lastEventAt ? { taskStartedAt: new Date(activity.lastEventAt).toISOString() } : {}),
       status: { ...currentStatus, type: nextStatusType },
       sessionActivityKnown: true,
       sessionRevision: activity.revision,
@@ -6549,6 +6551,7 @@ type StoredQueuedMessage = Partial<ModelSettings> & {
 type ThreadQueueState = Record<string, StoredQueuedMessage[]>
 
 type TaskSnapshotResponse = {
+  progress?: TaskProgress
   taskState: 'queued' | 'starting' | 'running' | 'waiting_approval' | 'waiting_user_input' | 'steering' | 'completed' | 'failed' | 'canceled'
   activeTurnId: string
   terminalTurnId: string
@@ -6651,6 +6654,7 @@ export function buildTaskSnapshotResponse(
   let finishedAt: string | null = null
   let error: string | null = null
   let lastStateEventAtMs: number | null = null
+  let progress: TaskProgress | undefined
   const timeline: TaskSnapshotResponse['timeline'] = []
 
   for (const event of relevantEvents) {
@@ -6678,13 +6682,16 @@ export function buildTaskSnapshotResponse(
       && !event.method.startsWith('queue/'),
     )
     if (isLateTerminalTurnEvent || isForeignActiveTurnEvent) continue
+    progress = advanceTaskProgress(progress, event, event.method === 'turn/started' ? turnId : activeTurnId)
     let label = ''
     let kind = 'activity'
     const details: string[] = []
     if (event.method === 'turn/started') {
       state = 'starting'
       activeTurnId = turnId
-      startedAt = startedAt ?? event.atIso
+      const start = taskTimestamp(turn?.startedAt) ?? taskTimestamp(params?.startedAt)
+      startedAt = start ? new Date(start).toISOString() : event.atIso
+      finishedAt = null
       error = null
       const eventAtMs = Date.parse(event.atIso)
       lastStateEventAtMs = Number.isFinite(eventAtMs) ? eventAtMs : null
@@ -6916,6 +6923,7 @@ export function buildTaskSnapshotResponse(
   // event after a desktop writer has completed the same session.
   if (sessionActivity?.known) {
     if (sessionActivity.inProgress) {
+      if (sessionActivity.turnId && sessionActivity.turnId !== activeTurnId) startedAt = null
       activeTurnId = sessionActivity.turnId || activeTurnId
       if (!activeRequest) {
         if (state === 'completed' || state === 'failed' || state === 'queued') {
@@ -6961,12 +6969,13 @@ export function buildTaskSnapshotResponse(
   }
   if (sessionActivity?.known && sessionActivity.lastEventAt) {
     const markerIso = new Date(sessionActivity.lastEventAt).toISOString()
-    if (sessionActivity.inProgress) startedAt = markerIso
+    if (sessionActivity.inProgress) startedAt ??= markerIso
     else finishedAt = markerIso
   }
 
   return {
     taskState: state,
+    ...(progress && progress.turnId === activeTurnId ? { progress } : {}),
     activeTurnId,
     terminalTurnId,
     currentActivity,

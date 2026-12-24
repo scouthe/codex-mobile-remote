@@ -14,11 +14,30 @@ import {
   resumeThread,
   forkThreadAtTurn,
   setThreadGoal,
+  setThreadGoalBudget,
   startThread,
   startThreadTurn,
   steerThreadTurn,
   uploadFile,
 } from './codexGateway'
+
+describe('goal budget', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  it('sends only an explicit numeric budget or null, never an objective or status', async () => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ result: { goal: {} } }))
+    vi.stubGlobal('fetch', fetch)
+    for (const value of [0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(setThreadGoalBudget('t', value)).rejects.toThrow('positive')
+    }
+    await setThreadGoalBudget('t', 25000)
+    await setThreadGoalBudget('t', null)
+    expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual(
+      [25000, null].map(tokenBudget => ({
+        method: 'thread/goal/set', params: { threadId: 't', origin: 'user', tokenBudget },
+      })),
+    )
+  })
+})
 
 describe('attachment upload feedback', () => {
   afterEach(() => {

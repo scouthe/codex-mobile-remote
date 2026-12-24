@@ -86,6 +86,14 @@
             <span class="sidebar-skills-link-copy"><span class="sidebar-skills-link-title">手机 Agent</span><span class="sidebar-skills-link-subtitle">Venus · 手机任务与画面</span></span>
           </button>
 
+          <button v-if="!isSidebarCollapsed" class="sidebar-skills-link persistent-entry" type="button" @click="showPersistentBoard = true">
+            <span class="sidebar-skills-link-icon" aria-hidden="true">∞</span>
+            <span class="sidebar-skills-link-copy">
+              <span class="sidebar-skills-link-title">{{ t('Long tasks') }}</span>
+              <span class="sidebar-skills-link-subtitle">Persistent</span>
+            </span>
+          </button>
+
           <SidebarThreadTree ref="sidebarThreadTreeRef" :groups="projectGroups" :project-display-name-by-id="projectDisplayNameById"
             :project-git-repo-by-name="projectGitRepoByName"
             :project-cwd-by-name="projectCwdByName"
@@ -1106,6 +1114,16 @@
       </section>
     </template>
   </DesktopLayout>
+  <PersistentBoard
+    v-if="showPersistentBoard"
+    :tasks="persistentTasks"
+    :selected-id="selectedThreadId"
+    :loading="isSelectedThreadGoalLoading"
+    :error="selectedThreadGoalError"
+    :save-budget="updateSelectedGoalBudget"
+    @select="showPersistentBoard = false; onSelectThread($event); isMobile && setSidebarCollapsed(true)"
+    @close="showPersistentBoard = false"
+  />
   <div v-if="projectZipExportStatus.phase !== 'idle'" class="project-zip-modal-backdrop" role="presentation">
     <div class="project-zip-modal" role="dialog" aria-modal="true" :aria-label="t('Export Project')" @click.stop>
       <div class="project-zip-modal-header">
@@ -1387,6 +1405,8 @@ import {
 } from './native/codexAndroid'
 
 const ThreadConversation = defineAsyncComponent(() => import('./components/content/ThreadConversation.vue'))
+const PersistentBoard = defineAsyncComponent(() => import('./components/content/PersistentBoard.vue'))
+const showPersistentBoard = ref(false)
 const ThreadTaskTimeline = defineAsyncComponent(() => import('./components/content/ThreadTaskTimeline.vue'))
 const ThreadTerminalPanel = defineAsyncComponent(() => import('./components/content/ThreadTerminalPanel.vue'))
 const ReviewPane = defineAsyncComponent(() => import('./components/content/ReviewPane.vue'))
@@ -1571,6 +1591,8 @@ const {
   selectedThreadServerRequests,
   selectedTaskSnapshot,
   threadReview,
+  persistentTasks,
+  updateSelectedGoalBudget,
   selectedThreadGoal,
   isSelectedThreadGoalLoading,
   selectedThreadGoalError,
@@ -5885,6 +5907,8 @@ async function loadWorktreeBranches(sourceCwd: string): Promise<void> {
 .sidebar-skills-link-icon {
   @apply flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-600 text-white;
 }
+
+.persistent-entry .sidebar-skills-link-icon { @apply bg-sky-700 text-[26px] leading-none; }
 
 .sidebar-automations-link-icon {
   @apply bg-amber-500;

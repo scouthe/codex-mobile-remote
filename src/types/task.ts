@@ -79,6 +79,7 @@ export type TaskSnapshot = {
   /** The most recently terminal turn, retained to reject delayed old events. */
   terminalTurnId: string
   currentActivity: TaskActivity
+  progress?: import('../task/taskProgress').TaskProgress
   queueDepth: number
   activeRequest: TaskActiveRequest | null
   writerClient: TaskWriterIdentity | null

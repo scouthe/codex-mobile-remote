@@ -9,6 +9,8 @@ import type {
 import type { RpcNotification } from '../api/codexRpcClient'
 import { isServerRequestId } from '../userQuestions'
 
+import { advanceTaskProgress, taskTimestamp } from './taskProgress'
+
 const MAX_TIMELINE_EVENTS = 200
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -183,6 +185,7 @@ export function createTaskSnapshot(threadId: string, initial: Partial<TaskSnapsh
     state: initial.state ?? 'completed',
     activeTurnId: initial.activeTurnId ?? '',
     terminalTurnId: initial.terminalTurnId ?? '',
+    ...(initial.progress ? { progress: initial.progress } : {}),
     currentActivity: initial.currentActivity ?? { kind: 'idle', label: 'Idle', details: [] },
     queueDepth: initial.queueDepth ?? 0,
     activeRequest: initial.activeRequest ?? null,
@@ -401,7 +404,10 @@ export function reduceTaskSnapshot(previous: TaskSnapshot | undefined, observati
 
   if (method === 'turn/started') {
     state = 'starting'
-    startedAt = startedAt ?? atIso
+    const params = asRecord(notification?.params)
+    const start = taskTimestamp(asRecord(params?.turn)?.startedAt) ?? taskTimestamp(params?.startedAt)
+    startedAt = start ? new Date(start).toISOString()
+      : turnId && turnId === snapshot.activeTurnId ? startedAt ?? atIso : atIso
     finishedAt = null
     error = null
     activeTurnId = turnId || activeTurnId
@@ -556,6 +562,9 @@ export function reduceTaskSnapshot(previous: TaskSnapshot | undefined, observati
     activeTurnId,
     terminalTurnId,
     currentActivity,
+    progress: !activeTurnId ? undefined : notification
+      ? advanceTaskProgress(snapshot.progress, notification, activeTurnId)
+      : snapshot.progress?.turnId === activeTurnId ? snapshot.progress : undefined,
     queueDepth,
     activeRequest,
     writerClient: observation.writerClient === undefined ? snapshot.writerClient : observation.writerClient,

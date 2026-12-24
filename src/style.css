@@ -1401,6 +1401,14 @@
 :root.dark .ai-review-location { @apply text-blue-300; }
 :root.dark .ai-review-error { @apply text-red-300; }
 
+:root.dark .persistent-board { @apply border-zinc-700 bg-zinc-900 text-zinc-100; }
+:root.dark .persistent-board article:not(.selected) { @apply border-zinc-700; }
+:root.dark .persistent-board header { @apply border-zinc-700; }
+:root.dark .persistent-board .board-goal { @apply bg-zinc-800; }
+:root.dark .persistent-board .board-status.active,
+:root.dark .persistent-board .budget-edit { @apply text-sky-300; }
+:root.dark .persistent-board [role='alert'] { @apply text-red-300; }
+
 :root.dark .review-pane {
   @apply border-zinc-700 bg-zinc-900;
 }

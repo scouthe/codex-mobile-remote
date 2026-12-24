@@ -35,6 +35,7 @@ import {
   updateThreadModelSettings,
   type StoredQueuedMessage,
   setThreadGoal,
+  setThreadGoalBudget,
   setWorkspaceRootsState,
   getThreadTitleCache,
   persistThreadTitle,
@@ -79,6 +80,8 @@ import type {
   TaskSnapshot,
   TaskWriterIdentity,
 } from '../types/task'
+import { taskTimestamp } from '../task/taskProgress'
+import { persistentTaskRows } from '../task/persistentTasks'
 import { reduceTaskSnapshot } from '../task/taskStateReducer'
 import { isBlockingRequest, isServerRequestId, readAsyncQuestions, type ServerRequestId } from '../userQuestions'
 import {
@@ -1086,6 +1089,9 @@ function areThreadFieldsEqual(first: UiThread, second: UiThread): boolean {
     first.preview === second.preview &&
     first.unread === second.unread &&
     first.inProgress === second.inProgress &&
+    first.reasoningEffort === second.reasoningEffort &&
+    first.taskStartedAt === second.taskStartedAt &&
+    first.taskState === second.taskState &&
     first.sessionRevision === second.sessionRevision &&
     first.sessionActivityKnown === second.sessionActivityKnown &&
     first.pendingRequestState === second.pendingRequestState
@@ -1753,6 +1759,10 @@ export function useDesktopState() {
 
 
   const allThreads = computed(() => flattenThreads(projectGroups.value))
+  // Accessed only while the board is mounted. No history or per-row goal polling.
+  const persistentTasks = computed(() => persistentTaskRows(
+    allThreads.value, threadPreferences.value, taskSnapshotsByThreadId.value, threadGoalByThreadId.value,
+  ))
   const selectedThread = computed(() =>
     allThreads.value.find((thread) => thread.id === selectedThreadId.value) ?? null,
   )
@@ -1898,16 +1908,26 @@ export function useDesktopState() {
     await loadPromise
   }
 
+  async function updateSelectedGoalBudget(threadId: string, budget: number | null): Promise<boolean> {
+    if (!threadId || selectedThreadId.value !== threadId || !selectedThreadGoal.value
+      || isSelectedThreadGoalLoading.value || !isThreadGoalSupported.value) return false
+    return saveGoalMutation(threadId, () => setThreadGoalBudget(threadId, budget))
+  }
+
   async function updateSelectedThreadGoal(objective: string): Promise<boolean> {
     const threadId = selectedThreadId.value.trim()
     const normalizedObjective = objective.trim()
     if (!threadId || !normalizedObjective || !isThreadGoalSupported.value) return false
+    return saveGoalMutation(threadId, () => setThreadGoal(threadId, normalizedObjective))
+  }
+
+  async function saveGoalMutation(threadId: string, save: () => Promise<ThreadGoal>): Promise<boolean> {
 
     const mutationVersion = nextThreadGoalMutationVersion(threadId)
     setThreadGoalLoading(threadId, true)
     setThreadGoalError(threadId, '')
     try {
-      const goal = await setThreadGoal(threadId, normalizedObjective)
+      const goal = await save()
       if ((threadGoalMutationVersionByThreadId.get(threadId) ?? 0) === mutationVersion) {
         setGoalForThread(threadId, goal)
         lastThreadGoalLoadAtByThreadId.set(threadId, Date.now())
@@ -4321,8 +4341,8 @@ export function useDesktopState() {
     if (!turnId) return null
 
     const startedAtMs =
-      parseIsoTimestamp(readString(turnPayload?.startedAt)) ??
-      parseIsoTimestamp(readString(params.startedAt)) ??
+      taskTimestamp(turnPayload?.startedAt) ??
+      taskTimestamp(params.startedAt) ??
       parseIsoTimestamp(notification.atIso) ??
       Date.now()
 
@@ -4351,14 +4371,14 @@ export function useDesktopState() {
     if (!turnId) return null
 
     const completedAtMs =
-      parseIsoTimestamp(readString(turnPayload?.completedAt)) ??
-      parseIsoTimestamp(readString(params.completedAt)) ??
+      taskTimestamp(turnPayload?.completedAt) ??
+      taskTimestamp(params.completedAt) ??
       parseIsoTimestamp(notification.atIso) ??
       Date.now()
 
     const startedAtMs =
-      parseIsoTimestamp(readString(turnPayload?.startedAt)) ??
-      parseIsoTimestamp(readString(params.startedAt)) ??
+      taskTimestamp(turnPayload?.startedAt) ??
+      taskTimestamp(params.startedAt) ??
       undefined
 
     return {
@@ -5858,6 +5878,7 @@ export function useDesktopState() {
               ...current,
               state: detail.taskState,
               currentActivity: detail.currentActivity ?? current.currentActivity,
+              progress: detail.progress?.turnId === current.activeTurnId ? detail.progress : current.progress,
               queueDepth: detail.queueDepth ?? current.queueDepth,
               activeRequest: detail.activeRequest === undefined ? current.activeRequest : detail.activeRequest,
               writerClient: detail.writerClient === undefined ? current.writerClient : detail.writerClient,
@@ -7567,6 +7588,8 @@ export function useDesktopState() {
     isSelectedThreadInterruptPending,
     selectedThreadServerRequests,
     selectedTaskSnapshot,
+    persistentTasks,
+    updateSelectedGoalBudget,
     threadReview,
     selectedThreadGoal,
     isSelectedThreadGoalLoading,

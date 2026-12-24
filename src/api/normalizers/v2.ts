@@ -19,6 +19,7 @@ import type {
 } from '../../types/codex'
 import { normalizePathForComparison, normalizePathForUi, toProjectName } from '../../pathUtils.js'
 import { deduplicateThreadRecords } from '../../threadList.js'
+import { normalizeReasoningEffort } from '../../modelCapabilities'
 import { readAsyncQuestions } from '../../userQuestions'
 
 function toIso(seconds: number): string {
@@ -621,6 +622,7 @@ function readSessionActivityMarker(summary: Thread): { revision?: string; known?
 function toUiThread(summary: Thread): UiThread {
   const rawSummary = summary as Record<string, unknown>
   const activityMarker = readSessionActivityMarker(summary)
+  const effort = normalizeReasoningEffort(rawSummary.reasoningEffort)
   const cwd = normalizePathForUi(typeof rawSummary.cwd === 'string' ? rawSummary.cwd : summary.cwd)
   const comparableCwd = normalizePathForComparison(cwd)
   const hasWorktree =
@@ -637,6 +639,12 @@ function toUiThread(summary: Thread): UiThread {
   const rawTaskState = typeof rawSummary.taskState === 'string' && taskStates.has(rawSummary.taskState as NonNullable<UiThread['taskState']>)
     ? rawSummary.taskState as NonNullable<UiThread['taskState']>
     : undefined
+  const status = rawSummary.status as { activeFlags?: unknown } | null
+  const flags = Array.isArray(status?.activeFlags) ? status.activeFlags : []
+  const inProgress = readThreadInProgress(summary)
+  const waiting = !inProgress ? undefined
+    : flags.includes('waitingOnApproval') ? 'waiting_approval'
+      : flags.includes('waitingOnUserInput') ? 'waiting_user_input' : undefined
   const taskError = typeof rawSummary.taskError === 'string' && rawSummary.taskError.trim().length > 0
     ? rawSummary.taskError.trim()
     : undefined
@@ -654,10 +662,12 @@ function toUiThread(summary: Thread): UiThread {
     updatedAtIso: toIso(summary.updatedAt),
     preview: summary.preview,
     unread: false,
-    inProgress: readThreadInProgress(summary),
+    inProgress,
+    ...(effort ? { reasoningEffort: effort } : {}),
+    ...(typeof rawSummary.taskStartedAt === 'string' ? { taskStartedAt: rawSummary.taskStartedAt } : {}),
     ...(activityMarker.revision ? { sessionRevision: activityMarker.revision } : {}),
     ...(activityMarker.known ? { sessionActivityKnown: true } : {}),
-    ...(rawTaskState ? { taskState: rawTaskState } : {}),
+    ...(waiting || rawTaskState ? { taskState: waiting ?? rawTaskState } : {}),
     ...(taskError ? { taskError } : {}),
     ...(terminalTurnId ? { terminalTurnId } : {}),
   }

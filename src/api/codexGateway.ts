@@ -65,6 +65,7 @@ import type { TaskSnapshot, TaskState, TaskActivity, TaskActiveRequest, TaskTime
 import { normalizePathForUi } from '../pathUtils.js'
 import { getTaskClientHeaders } from './codexRpcClient'
 import { isServerRequestId } from '../userQuestions'
+import { readTaskProgress, type TaskProgress } from '../task/taskProgress'
 import { normalizeQueuedSettings, normalizeReasoningEffort, parseModelCapabilities, type ModelCapabilities, type ModelSettings } from '../modelCapabilities'
 
 type CurrentModelConfig = {
@@ -883,6 +884,7 @@ export type ThreadLiveState = {
   /** Unified task-center snapshot; optional for older bridge responses. */
   taskState?: TaskState
   currentActivity?: TaskActivity
+  progress?: TaskProgress
   queueDepth?: number
   activeRequest?: TaskActiveRequest | null
   writerClient?: TaskWriterIdentity | null
@@ -1034,6 +1036,7 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
   partial: boolean
   taskState?: TaskState
   currentActivity?: TaskActivity
+  progress?: TaskProgress
   queueDepth?: number
   activeRequest?: TaskActiveRequest | null
   writerClient?: TaskWriterIdentity | null
@@ -1060,6 +1063,7 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
     streamCursor?: unknown
     taskState?: unknown
     currentActivity?: unknown
+    progress?: unknown
     queueDepth?: unknown
     activeRequest?: unknown
     writerClient?: unknown
@@ -1180,6 +1184,7 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
     ...(terminalTurnId ? { terminalTurnId } : {}),
     ...(taskState ? { taskState } : {}),
     ...(currentActivity ? { currentActivity } : {}),
+    progress: readTaskProgress(payload.progress),
     ...(typeof payload.queueDepth === 'number' ? { queueDepth: Math.max(0, Math.trunc(payload.queueDepth)) } : {}),
     ...(activeRequest !== undefined ? { activeRequest } : {}),
     ...(writerClient !== undefined ? { writerClient } : {}),
@@ -1315,6 +1320,7 @@ export async function getThreadFastDetail(threadId: string): Promise<{
   partial: boolean
   taskState?: TaskState
   currentActivity?: TaskActivity
+  progress?: TaskProgress
   queueDepth?: number
   activeRequest?: TaskActiveRequest | null
   writerClient?: TaskWriterIdentity | null
@@ -1478,6 +1484,7 @@ export async function getThreadLiveState(threadId: string): Promise<ThreadLiveSt
       liveStateError: readString(liveStateErrorRecord?.message),
       ...(taskState ? { taskState } : {}),
       ...(currentActivity ? { currentActivity } : {}),
+      progress: readTaskProgress(record?.progress),
       ...(typeof record?.queueDepth === 'number' ? { queueDepth: Math.max(0, Math.trunc(record.queueDepth)) } : {}),
       ...(activeRequest !== undefined ? { activeRequest } : {}),
       ...(writerClient !== undefined ? { writerClient } : {}),
@@ -2174,6 +2181,15 @@ export async function setThreadGoal(
   if (status) params.status = status
   const payload = await callRpc<ThreadGoalSetResponse>('thread/goal/set', params)
   return payload.goal
+}
+
+export async function setThreadGoalBudget(threadId: string, tokenBudget: number | null): Promise<ThreadGoal> {
+  if (tokenBudget !== null && (!Number.isSafeInteger(tokenBudget) || tokenBudget < 1)) {
+    throw new Error('Enter a positive whole number')
+  }
+  // An omitted budget means unchanged, null explicitly clears the limit.
+  const { goal } = await callRpc<ThreadGoalSetResponse>('thread/goal/set', { threadId, origin: 'user', tokenBudget })
+  return goal
 }
 
 export async function clearThreadGoal(threadId: string): Promise<void> {

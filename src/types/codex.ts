@@ -80,6 +80,9 @@ export type UiThread = {
   sessionRevision?: string
   /** True when `inProgress` came from a session activity marker. */
   sessionActivityKnown?: boolean
+  /** Optional official per-thread settings and shared task start marker. */
+  reasoningEffort?: ReasoningEffort
+  taskStartedAt?: string
   /** Unified task-center state when the bridge can project it for a list row. */
   taskState?: 'queued' | 'starting' | 'running' | 'waiting_approval' | 'waiting_user_input' | 'steering' | 'completed' | 'failed' | 'canceled'
   /** Most recently terminal turn, used to reject delayed stream events. */
