@@ -1636,7 +1636,7 @@ function parseReviewLocation(value: string): {
     return { absolutePath: null, startLine: null, endLine: null }
   }
 
-  const match = trimmed.match(/^(.*?):(\d+)-(\d+)$/u)
+  const match = trimmed.match(/^(.*?):(\d+)(?:-(\d+))?$/u)
   if (!match) {
     return { absolutePath: trimmed || null, startLine: null, endLine: null }
   }
@@ -1644,17 +1644,17 @@ function parseReviewLocation(value: string): {
   return {
     absolutePath: match[1]?.trim() || null,
     startLine: Number(match[2]),
-    endLine: Number(match[3]),
+    endLine: Number(match[3] ?? match[2]),
   }
 }
 
-function parseReviewText(reviewText: string): UiReviewResult {
+export function parseReviewText(reviewText: string): UiReviewResult {
   const normalized = reviewText.replace(/\r\n/g, '\n').trim()
   if (!normalized) {
     return { reviewText: '', summary: '', findings: [] }
   }
 
-  const markerIndex = normalized.search(/\n(?:Full review comments|Review comment):\n/iu)
+  const markerIndex = normalized.search(/^(?:Full review comments|Review comment):\n/imu)
   const summary = markerIndex >= 0 ? normalized.slice(0, markerIndex).trim() : normalized
   const findingsSection = markerIndex >= 0 ? normalized.slice(markerIndex).trim() : ''
   const findings: UiReviewFinding[] = []
@@ -1691,40 +1691,21 @@ function parseReviewText(reviewText: string): UiReviewResult {
 
   return {
     reviewText: normalized,
-    summary,
+    summary: findings.length ? summary : normalized,
     findings,
   }
 }
 
-function readLatestReviewItem(payload: ThreadReadResponse, type: 'enteredReviewMode' | 'exitedReviewMode'): string | null {
-  const turns = Array.isArray(payload.thread.turns) ? payload.thread.turns : []
-  for (let turnIndex = turns.length - 1; turnIndex >= 0; turnIndex -= 1) {
-    const turn = turns[turnIndex]
-    const items = Array.isArray(turn?.items) ? turn.items : []
-    for (let itemIndex = items.length - 1; itemIndex >= 0; itemIndex -= 1) {
-      const item = items[itemIndex]
-      if (item?.type !== type) continue
-      const review = typeof item.review === 'string' ? item.review.trim() : ''
-      if (review) return review
-    }
-  }
-  return null
+export type RecentReview = {
+  turnId: string
+  label: string
+  status: string
+  text: string
+  error: string
 }
 
-export async function getThreadReviewResult(threadId: string): Promise<{
-  enteredReviewLabel: string | null
-  result: UiReviewResult | null
-}> {
-  const payload = await callRpc<ThreadReadResponse>('thread/read', {
-    threadId,
-    includeTurns: true,
-  })
-
-  const exitedReview = readLatestReviewItem(payload, 'exitedReviewMode')
-  return {
-    enteredReviewLabel: readLatestReviewItem(payload, 'enteredReviewMode'),
-    result: exitedReview ? parseReviewText(exitedReview) : null,
-  }
+export function getThreadReviewResult(threadId: string): Promise<RecentReview | null> {
+  return callRpc('review/latest', { threadId })
 }
 
 export async function getMethodCatalog(): Promise<string[]> {
@@ -3756,21 +3737,20 @@ export async function initializeReviewGit(cwd: string): Promise<void> {
 
 export async function startThreadReview(
   threadId: string,
-  scope: UiReviewScope,
-  workspaceView: UiReviewWorkspaceView,
-  baseBranch?: string | null,
-): Promise<void> {
-  const target = scope === 'baseBranch'
-    ? { type: 'baseBranch' as const, branch: (baseBranch ?? '').trim() }
-    : { type: 'uncommittedChanges' as const }
-  if (target.type === 'baseBranch' && !target.branch) {
-    throw new Error('Base branch is unavailable')
-  }
-  await callRpc('review/start', {
-    threadId,
-    target,
-    delivery: 'inline',
+  snapshot: Pick<UiReviewSnapshot, 'scope' | 'commitSha' | 'baseBranch'>,
+): Promise<string> {
+  const target = snapshot.scope === 'commit'
+    ? { type: 'commit', sha: snapshot.commitSha?.trim(), title: null }
+    : snapshot.scope === 'baseBranch'
+      ? { type: 'baseBranch', branch: snapshot.baseBranch?.trim() }
+      : { type: 'uncommittedChanges' }
+  if (target.type === 'baseBranch' && !target.branch) throw new Error('Base branch is unavailable')
+  if (target.type === 'commit' && !target.sha) throw new Error('Commit is unavailable')
+  const result = await callRpc<{ turn: { id: string }; reviewThreadId: string }>('review/start', {
+    threadId, target, delivery: 'inline',
   })
+  if (!result?.turn?.id || result.reviewThreadId !== threadId) throw new Error('Unexpected review response')
+  return result.turn.id
 }
 
 export async function getHomeDirectory(): Promise<string> {

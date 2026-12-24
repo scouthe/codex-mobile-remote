@@ -1005,7 +1005,9 @@
                 v-if="isReviewPaneOpen && selectedThreadId && composerCwd"
                 :thread-id="selectedThreadId"
                 :cwd="composerCwd"
-                :is-thread-in-progress="isSelectedThreadInProgress"
+                :review="threadReview"
+                :is-thread-in-progress="isAccountSwitchBlocked || selectedThreadQueuedMessages.length > 0"
+                @fix="onReviewFix"
                 :initial-file-path="reviewInitialFilePath"
                 :commit-sha="reviewInitialCommitSha"
                 @close="isReviewPaneOpen = false"
@@ -1568,6 +1570,7 @@ const {
   selectedThreadTerminalOpen,
   selectedThreadServerRequests,
   selectedTaskSnapshot,
+  threadReview,
   selectedThreadGoal,
   isSelectedThreadGoalLoading,
   selectedThreadGoalError,
@@ -4509,6 +4512,12 @@ function onOpenContentHeaderCommitFile(payload: { sha: string; path: string }): 
   reviewInitialFilePath.value = targetPath
   reviewInitialCommitSha.value = targetSha
   isReviewPaneOpen.value = true
+}
+
+function onReviewFix(prompt: string): void {
+  if (!isReviewPaneOpen.value || isAccountSwitchBlocked.value || !selectedThreadId.value) return
+  isReviewPaneOpen.value = false
+  void sendTaskMessage(prompt)
 }
 
 function onToggleContentHeaderReview(): void {

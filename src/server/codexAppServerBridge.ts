@@ -50,6 +50,7 @@ import { handleZenProxyRequest } from './zenProxy.js'
 import { handleCustomEndpointProxyRequest } from './customEndpointProxy.js'
 import { ThreadTerminalManager } from './terminalManager.js'
 import { ThreadSessionBroker } from './threadSessionBroker.js'
+import { readRecentReview, startIdleReview } from './threadReview.js'
 import { ThreadSessionActivityReader, type ThreadSessionActivity } from './threadSessionActivity.js'
 import { countTurnsFromTarget, invalidateThreadHistoryPages, readOfficialThreadPage } from './threadHistoryPager.js'
 import { ThreadListSupplementCache } from './threadListSupplementCache.js'
@@ -10350,7 +10351,16 @@ export function createCodexBridgeMiddleware(options: { passwordConfigured?: bool
             : 'unknown' as const
           const rpcParams = body.params ?? null
           const rpcThreadId = readNonEmptyString(asRecord(rpcParams)?.threadId)
-          if (rpcThreadId && body.method === 'turn/start') {
+          if (rpcThreadId && body.method === 'review/latest') {
+            rpcResult = await readRecentReview(appServer, rpcThreadId)
+          } else if (rpcThreadId && body.method === 'review/start') {
+            rpcResult = await threadBroker.runTurn(
+              rpcThreadId,
+              () => ensureThreadReadyForMutation(appServer, rpcThreadId),
+              () => startIdleReview(appServer, rpcThreadId, rpcParams),
+            )
+            threadBroker.claimWriter(rpcThreadId, { clientId, clientType })
+          } else if (rpcThreadId && body.method === 'turn/start') {
             const ensureThreadWriter = (threadId: string) => threadBroker.ensureWriterReady(
               threadId,
               async () => ensureThreadReadyForMutation(appServer, threadId),

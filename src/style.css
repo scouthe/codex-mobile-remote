@@ -1392,6 +1392,15 @@
   @apply bg-red-950/40 text-red-300;
 }
 
+.review-pane .review-pane-line[data-finding="true"] {
+  box-shadow: inset 3px 0 #d97706;
+  background-color: rgb(245 158 11 / 18%);
+}
+:root.dark .ai-review, :root.dark .ai-review-footer { @apply border-zinc-700 bg-zinc-800 text-zinc-200; }
+:root.dark .ai-review-action { @apply bg-zinc-100 text-zinc-900; }
+:root.dark .ai-review-location { @apply text-blue-300; }
+:root.dark .ai-review-error { @apply text-red-300; }
+
 :root.dark .review-pane {
   @apply border-zinc-700 bg-zinc-900;
 }

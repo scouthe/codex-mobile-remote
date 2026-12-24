@@ -21,7 +21,7 @@
       <div class="header-git-menu" :class="{ 'has-commit-files': Boolean(selectedCommit) }">
         <button v-if="showReview" class="header-git-review-row" type="button" @click="toggleReview">
           <IconTablerFilePencil class="header-git-row-icon" />
-          <span class="header-git-review-label">{{ reviewOpen ? 'Review Worktree Changes (Open)' : 'Review Worktree Changes' }}</span>
+          <span class="header-git-review-label">{{ t('Changes & AI review') }}</span>
           <span class="header-git-review-delta">
             <span class="header-git-file-added">+{{ worktreeChangeSummary.addedLineCount }}</span>
             <span class="header-git-file-removed">-{{ worktreeChangeSummary.removedLineCount }}</span>
@@ -191,6 +191,7 @@
 </template>
 
 <script setup lang="ts">
+import { useUiLanguage } from '../../composables/useUiLanguage'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { GitCommitFileChange, GitCommitOption, WorktreeBranchOption } from '../../api/codexGateway'
 import IconTablerChevronDown from '../icons/IconTablerChevronDown.vue'
@@ -232,6 +233,7 @@ const emit = defineEmits<{
   openCommitFile: [payload: { sha: string; path: string }]
 }>()
 
+const { t } = useUiLanguage()
 const rootRef = ref<HTMLElement | null>(null)
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const isOpen = ref(false)

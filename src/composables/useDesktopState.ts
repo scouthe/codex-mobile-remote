@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue'
+import { useThreadReview } from './useThreadReview'
 import {
 
   archiveThread,
@@ -1535,6 +1536,7 @@ export function useDesktopState() {
   const projectGroups = ref<UiProjectGroup[]>([])
   const sourceGroups = ref<UiProjectGroup[]>([])
   const selectedThreadId = ref(loadSelectedThreadId())
+  const threadReview = useThreadReview()
   const persistedMessagesByThreadId = ref<Record<string, UiMessage[]>>({})
   // Android restores a bounded local snapshot for the first paint, then
   // validates it against the server revision before deciding whether a full
@@ -7276,6 +7278,7 @@ export function useDesktopState() {
   }
 
   async function recoverBridgeState(): Promise<void> {
+    void threadReview.refresh()
     await loadPendingServerRequestsFromBridge()
     if (selectedThreadId.value) {
       void loadThreadGoal(selectedThreadId.value, { force: true })
@@ -7323,6 +7326,7 @@ export function useDesktopState() {
         if (nextSeq <= lastStreamSeq) return
         lastStreamSeq = nextSeq
       }
+      threadReview.observe(notification)
       applyRealtimeUpdates(notification)
       queueEventDrivenSync(notification)
     })
@@ -7563,6 +7567,7 @@ export function useDesktopState() {
     isSelectedThreadInterruptPending,
     selectedThreadServerRequests,
     selectedTaskSnapshot,
+    threadReview,
     selectedThreadGoal,
     isSelectedThreadGoalLoading,
     selectedThreadGoalError,
