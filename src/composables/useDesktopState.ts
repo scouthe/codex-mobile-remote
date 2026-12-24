@@ -1657,7 +1657,8 @@ export function useDesktopState() {
   const isThreadListFullyLoaded = ref(false)
   const isSendingMessage = ref(false)
   const isInterruptingTurn = ref(false)
-  const isUpdatingSpeedMode = ref(false)
+  const speedStatusByContext = ref<Partial<Record<string, 'saving' | 'failed'>>>({})
+  const isUpdatingSpeedMode = computed(() => speedStatusForThread(selectedThreadId.value) === 'saving')
   const isRollingBack = ref(false)
 
   const error = ref('')
@@ -2345,6 +2346,10 @@ export function useDesktopState() {
     return settings.serviceTier === 'priority' || settings.serviceTier === 'fast' ? 'fast' : 'standard'
   }
 
+  function speedStatusForThread(threadId: string) {
+    return speedStatusByContext.value[modelContext(threadId)] ?? 'idle'
+  }
+
   function readSettings(threadId: string): ModelSettings {
     const model = readModelIdForThread(threadId)
     const capabilities = modelCapabilities.value[model]
@@ -2399,6 +2404,9 @@ export function useDesktopState() {
     const effort = normalizeReasoningEffort(data.reasoningEffort)
     if (!effort && data.serviceTier === undefined) return
     const previous = threadPreferences.value[threadId]
+    if (data.serviceTier !== undefined && speedStatusByContext.value[threadId] === 'failed') {
+      delete speedStatusByContext.value[threadId]
+    }
     if (effort === 'persistent' && previous?.effort && previous.effort !== 'persistent') {
       previousEffort.set(threadId, previous.effort)
     }
@@ -2411,7 +2419,8 @@ export function useDesktopState() {
   function changeSettings(threadId: string, next: ModelSettings): Promise<void> {
     const key = modelContext(threadId)
     const before = readSettings(threadId)
-    if (!next.model || !next.effort) return Promise.resolve()
+    if (!next.model || !next.effort || speedStatusByContext.value[key] === 'saving') return Promise.resolve()
+    if (before.model !== next.model) delete speedStatusByContext.value[key]
     if (next.effort === 'persistent' && before.effort && before.effort !== 'persistent') {
       previousEffort.set(key, before.effort)
     }
@@ -2767,14 +2776,33 @@ export function useDesktopState() {
   }
 
   async function updateSelectedSpeedMode(mode: SpeedMode, threadId = selectedThreadId.value): Promise<void> {
+    const key = modelContext(threadId)
     const current = readSettings(threadId)
     const tier = modelCapabilities.value[current.model]?.fastTier
-    if (!tier || isUpdatingSpeedMode.value || speedMode(current) === mode) return
-    isUpdatingSpeedMode.value = true
+    if (!tier || speedStatusByContext.value[key] === 'saving' || speedMode(current) === mode) return
+    const serviceTier = mode === 'fast' ? tier : null
+    if (isNewThreadContextId(toThreadContextId(threadId))) {
+      // Drafts have no server thread yet. The first turn carries this choice.
+      threadPreferences.value[key] = { effort: threadPreferences.value[key]?.effort ?? '', serviceTier }
+      return
+    }
+
+    speedStatusByContext.value[key] = 'saving'
     try {
-      await changeSettings(threadId, { ...current, serviceTier: mode === 'fast' ? tier : null })
+      // Finish an earlier model/effort write first, then patch just the tier.
+      // Keep showing the last confirmed value until the server acknowledges it.
+      const pending = pendingSettings.get(key)
+      if (pending) await pending
+      const revision = settingsRevision.get(key) ?? 0
+      await updateThreadModelSettings(key, { serviceTier })
+      if ((settingsRevision.get(key) ?? 0) === revision) {
+        settingsRevision.set(key, revision + 1)
+        receiveSettings(key, { serviceTier })
+      }
+    } catch {
+      speedStatusByContext.value[key] = 'failed'
     } finally {
-      isUpdatingSpeedMode.value = false
+      if (speedStatusByContext.value[key] === 'saving') delete speedStatusByContext.value[key]
     }
   }
 
@@ -3026,6 +3054,7 @@ export function useDesktopState() {
       activeThreadIds.add(currentThreadId)
     }
     threadPreferences.value = pruneThreadContextStateMap(threadPreferences.value, activeThreadIds)
+    speedStatusByContext.value = pruneThreadContextStateMap(speedStatusByContext.value, activeThreadIds)
     for (const id of settingsRevision.keys()) {
       if (!activeThreadIds.has(id) && !pendingSettings.has(id)) settingsRevision.delete(id)
     }
@@ -5733,7 +5762,8 @@ export function useDesktopState() {
         }
       }
 
-      if (!pendingSettings.has(threadId) && initialSettingsRevision === settingsRevision.get(threadId)) {
+      if (!pendingSettings.has(threadId) && speedStatusByContext.value[threadId] !== 'saving'
+        && initialSettingsRevision === settingsRevision.get(threadId)) {
         receiveSettings(threadId, detail)
       }
       const {
@@ -6580,8 +6610,6 @@ export function useDesktopState() {
     skills: Array<{ name: string; path: string }> = [],
     fileAttachments: FileAttachment[] = [],
   ): Promise<string> {
-    if (isUpdatingSpeedMode.value) return ''
-
     const nextText = text.trim()
     const targetCwd = cwd.trim()
     const settings = readSettings(NEW_THREAD_COLLABORATION_MODE_CONTEXT)
@@ -7533,6 +7561,7 @@ export function useDesktopState() {
     readProviderIdForThread,
     readSettings,
     speedMode,
+    speedStatusForThread,
     selectedCollaborationMode,
     selectedModelId,
     selectedReasoningEffort,

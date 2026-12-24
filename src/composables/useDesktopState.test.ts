@@ -2600,9 +2600,10 @@ describe('provider model selection', () => {
     state.primeSelectedThread('a')
     state.setSelectedReasoningEffort('persistent')
     await state.updateSelectedSpeedMode('fast')
-    expect(gatewayMocks.updateThreadModelSettings).toHaveBeenLastCalledWith('a', {
-      model: astra, effort: 'persistent', serviceTier: 'priority',
-    })
+    expect(gatewayMocks.updateThreadModelSettings.mock.calls).toEqual([
+      ['a', { model: astra, effort: 'persistent' }],
+      ['a', { serviceTier: 'priority' }],
+    ])
     state.primeSelectedThread('b')
     expect(state.selectedReasoningEffort.value).toBe('xhigh')
     state.startPolling()
@@ -2617,6 +2618,53 @@ describe('provider model selection', () => {
     expect(state.selectedReasoningEffort.value).toBe('persistent')
     state.setSelectedModelId(sol)
     expect(state.readSettings('a')).toEqual({ model: sol, effort: 'xhigh', serviceTier: null })
+    state.stopPolling()
+  })
+
+  it('keeps the confirmed speed on failure, scopes pending writes, and never overwrites newer Desktop changes', async () => {
+    installTestWindow()
+    const model = 'gpt-6.3-astra'
+    gatewayMocks.getThreadGroupsPage.mockResolvedValue({ groups: [], nextCursor: null })
+    gatewayMocks.getAvailableModelIds.mockResolvedValue([model])
+    gatewayMocks.getModelCapabilities.mockResolvedValue([{ id: model, efforts: ['high', 'ultra'], fastTier: 'priority' }])
+    gatewayMocks.getCurrentModelConfig.mockResolvedValue({
+      model, providerId: 'custom', reasoningEffort: 'high', speedMode: 'fast',
+    })
+    const state = useDesktopState()
+    await state.refreshAll({ includeSelectedThreadMessages: false, awaitAncillaryRefreshes: true })
+    await state.updateSelectedSpeedMode('standard')
+    expect(state.readSettings('').serviceTier).toBeNull()
+    expect(gatewayMocks.updateThreadModelSettings).not.toHaveBeenCalled()
+
+    state.primeSelectedThread('a')
+    const write = gatewayMocks.updateThreadModelSettings
+    let reject!: () => void
+    write.mockImplementationOnce(() => new Promise((_, fail) => { reject = () => fail(new Error('offline')) }))
+    const pending = state.updateSelectedSpeedMode('standard')
+    await state.updateSelectedSpeedMode('standard')
+    expect(write).toHaveBeenCalledExactlyOnceWith('a', { serviceTier: null })
+    expect(state.speedStatusForThread('a')).toBe('saving')
+    expect(state.selectedSpeedMode.value).toBe('fast')
+    state.primeSelectedThread('b')
+    expect(state.isUpdatingSpeedMode.value).toBe(false)
+    reject()
+    await pending
+    expect(state.speedStatusForThread('b')).toBe('idle')
+    expect(state.speedStatusForThread('a')).toBe('failed')
+    expect(state.readSettings('a').serviceTier).toBe('priority')
+
+    state.primeSelectedThread('a')
+    await state.updateSelectedSpeedMode('standard')
+    expect(state.speedStatusForThread('a')).toBe('idle')
+    expect(state.selectedSpeedMode.value).toBe('standard')
+    state.startPolling()
+    const emit = gatewayMocks.subscribeCodexNotifications.mock.calls.at(-1)![0]
+    const switching = state.updateSelectedSpeedMode('fast')
+    emit({ method: 'thread/settings/updated', params: {
+      threadId: 'a', threadSettings: { model, effort: 'ultra', serviceTier: null },
+    } })
+    await switching
+    expect(state.readSettings('a')).toEqual({ model, effort: 'ultra', serviceTier: null })
     state.stopPolling()
   })
 

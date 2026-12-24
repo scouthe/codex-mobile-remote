@@ -493,6 +493,14 @@
   @apply text-zinc-400 hover:text-zinc-200;
 }
 
+:root.dark .thread-composer-fast {
+  @apply text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200;
+}
+
+:root.dark .thread-composer-fast[aria-checked="true"] {
+  @apply bg-amber-400/15 text-amber-300 hover:bg-amber-400/25;
+}
+
 :root.dark .thread-composer-submit {
   @apply bg-zinc-200 text-zinc-900 hover:bg-white;
 }

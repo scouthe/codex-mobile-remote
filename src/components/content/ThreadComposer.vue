@@ -4,6 +4,9 @@
       {{ attachmentFeedbackText }}
       <span v-if="attachmentErrorText"> {{ attachmentErrorText }}</span>
     </p>
+    <p v-if="speedStatus === 'failed' && isFastModeSupported" class="thread-composer-attachment-status has-error" role="alert">
+      {{ t('Could not switch Fast mode. Tap the bolt to try again.') }}
+    </p>
     <p v-if="modelWarning" role="status" class="thread-composer-attachment-status has-error">{{ modelWarning }}</p>
     <p v-if="dictationErrorText" class="thread-composer-dictation-error">
       {{ dictationErrorText }}
@@ -246,29 +249,6 @@
             </div>
             <div class="thread-composer-attach-separator" />
             <button
-              v-if="isFastModeSupported"
-              class="thread-composer-attach-setting"
-              type="button"
-              role="switch"
-              :aria-checked="selectedSpeedMode === 'fast'"
-              :aria-label="`${t('Fast mode')} ${selectedSpeedMode === 'fast' ? t('enabled') : t('disabled')}`"
-              :disabled="isSpeedToggleDisabled"
-              @click="onToggleSpeedMode"
-            >
-              <span class="thread-composer-attach-setting-copy">
-                <span class="thread-composer-attach-setting-label">{{ t('Fast mode') }}</span>
-                <span class="thread-composer-attach-setting-description">{{ speedModeDescription }}</span>
-              </span>
-              <span
-                class="thread-composer-attach-switch"
-                :class="{
-                  'is-on': selectedSpeedMode === 'fast',
-                  'is-busy': isUpdatingSpeedMode,
-                  'is-disabled': isSpeedToggleDisabled,
-                }"
-              />
-            </button>
-            <button
               class="thread-composer-attach-setting"
               type="button"
               role="switch"
@@ -294,7 +274,6 @@
             class="thread-composer-control"
             :model-value="selectedModel"
             :options="modelOptions"
-            :selected-prefix-icon="showFastModeModelIcon ? IconTablerBolt : null"
             :placeholder="t('Model')"
             open-direction="up"
             :disabled="isComposerConfigDisabled || models.length === 0"
@@ -341,6 +320,22 @@
           <span v-if="dictationState === 'recording'" class="thread-composer-dictation-timer">
             {{ dictationDurationLabel }}
           </span>
+
+          <button
+            v-if="isFastModeSupported && !isDictationRecording"
+            class="thread-composer-fast"
+            type="button"
+            role="switch"
+            :aria-checked="selectedSpeedMode === 'fast'"
+            :aria-busy="speedStatus === 'saving'"
+            :aria-label="t('Fast mode')"
+            :title="speedModeDescription"
+            :disabled="isSpeedToggleDisabled"
+            @click="onToggleSpeedMode"
+          >
+            <span v-if="speedStatus === 'saving'" class="thread-composer-stop-spinner" aria-hidden="true" />
+            <IconTablerBolt v-else class="thread-composer-fast-icon" />
+          </button>
 
           <button
             v-if="isDictationSupported"
@@ -486,7 +481,7 @@ const props = defineProps<{
   isTurnInProgress?: boolean
   isStopPending?: boolean
   isInterruptingTurn?: boolean
-  isUpdatingSpeedMode?: boolean
+  speedStatus?: 'idle' | 'saving' | 'failed'
   disabled?: boolean
   hasQueueAbove?: boolean
   sendWithEnter?: boolean
@@ -712,7 +707,7 @@ const skillDropdownOptions = computed(() =>
 
 const canSubmit = computed(() => {
   if (props.disabled) return false
-  if (props.isUpdatingSpeedMode) return false
+  if (props.speedStatus === 'saving') return false
   if (!props.activeThreadId) return false
   if (!props.selectedModel || modelWarning.value) return false
   if (pendingAttachmentCount.value > 0) return false
@@ -733,21 +728,14 @@ const standaloneFileAttachments = computed(() => {
   return fileAttachments.value.filter((att) => !grouped.has(att.fsPath))
 })
 const isInteractionDisabled = computed(() => props.disabled || !props.activeThreadId)
-const isComposerConfigDisabled = computed(() => props.disabled || !props.activeThreadId)
+const isComposerConfigDisabled = computed(() => isInteractionDisabled.value || props.speedStatus === 'saving')
 const isFastModeSupported = computed(() => Boolean(props.capabilities?.fastTier))
-const showFastModeModelIcon = computed(() =>
-  props.selectedSpeedMode === 'fast' && isFastModeSupported.value,
-)
-const isSpeedToggleDisabled = computed(() =>
-  isInteractionDisabled.value || props.isUpdatingSpeedMode === true,
-)
+const isSpeedToggleDisabled = computed(() => !isFastModeSupported.value || isComposerConfigDisabled.value)
 const speedModeDescription = computed(() => {
-  if (props.isUpdatingSpeedMode) {
-    return t('Saving speed setting...')
-  }
+  if (props.speedStatus === 'saving') return t('Saving speed setting...')
   return props.selectedSpeedMode === 'fast'
-    ? t('Priority processing may cost more.')
-    : t('Default speed with normal credit usage')
+    ? t('Fast mode on. Switch to standard speed.')
+    : t('Enable Fast mode. Priority processing may cost more.')
 })
 const inProgressMode = computed<'steer' | 'queue'>(() =>
   props.inProgressSubmitMode === 'steer' ? 'steer' : 'queue',
@@ -2241,6 +2229,7 @@ watch(
 
 .thread-composer-controls {
   @apply relative mt-2 sm:mt-3 flex items-center gap-2 sm:gap-4 overflow-visible pb-px;
+  container: composer-controls / inline-size;
 }
 
 .thread-composer-controls--recording {
@@ -2320,14 +2309,6 @@ watch(
   transform: translateX(16px);
 }
 
-.thread-composer-attach-switch.is-busy {
-  @apply opacity-70;
-}
-
-.thread-composer-attach-switch.is-disabled {
-  @apply opacity-50;
-}
-
 .thread-composer-control {
   @apply shrink-1 min-w-0;
 }
@@ -2349,7 +2330,49 @@ watch(
 }
 
 .thread-composer-actions {
-  @apply ml-auto flex min-w-0 items-center gap-2;
+  @apply ml-auto flex shrink-0 min-w-0 items-center gap-2;
+}
+
+.thread-composer-fast {
+  @apply inline-flex size-10 shrink-0 items-center justify-center rounded-full border-0 bg-transparent text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-wait disabled:opacity-60;
+}
+
+.thread-composer-fast-icon {
+  @apply size-5;
+}
+
+.thread-composer-fast[aria-checked="true"] {
+  @apply bg-amber-50 text-amber-600 hover:bg-amber-100;
+}
+
+.thread-composer-fast[aria-checked="true"] :deep(path) {
+  fill: currentColor;
+}
+
+.thread-composer-controls:has(.thread-composer-fast) {
+  gap: clamp(4px, 12% - 46px, 16px);
+}
+
+@container composer-controls (max-width: 470px) {
+  .thread-composer-control :deep(.composer-dropdown-trigger),
+  .thread-composer-control :deep(.search-dropdown-trigger) {
+    font-size: 13px;
+    gap: 2px;
+    min-height: 36px;
+  }
+}
+
+@container composer-controls (max-width: 380px) {
+  .thread-composer-control :deep(.composer-dropdown-trigger),
+  .thread-composer-control :deep(.search-dropdown-trigger) {
+    font-size: 12px;
+  }
+  .thread-composer-actions:has(.thread-composer-fast) {
+    gap: 4px;
+  }
+  .thread-composer-control :deep(.search-dropdown-chevron) {
+    display: none;
+  }
 }
 
 .thread-composer-actions--recording {

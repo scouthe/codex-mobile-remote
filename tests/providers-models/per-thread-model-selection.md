@@ -43,7 +43,7 @@ on Astra via `model/list`. Use a local test upstream to avoid real usage.
 2. Select Ultra, then ∞ Persistent. Check the token warning and click again to
    restore Ultra. Switch to Sol while enabled: Persistent must disappear. A
    text-only model must require removal of image attachments before submission.
-3. Toggle Fast on a model with a priority tier. Check `thread/settings/update`
+3. Toggle the bolt beside the microphone on a model with a priority tier. Check `thread/settings/update`
    and the other client's notification. Reload and switch threads. No
    `config/batchWrite` or extra model-list fetch per selection is expected.
 4. Queue a Plan message, change preferences, restart the test bridge, then
@@ -55,3 +55,25 @@ on Astra via `model/list`. Use a local test upstream to avoid real usage.
 
 Cleanup: stop the isolated bridge and discard its test data and browser profile.
 Do not change the real provider, official model catalog or authentication files.
+
+### Fast shortcut and failure recovery
+
+Use the same isolated threads and viewports as above. Enable microphone support,
+keep the tablet sidebar open, and arrange for one model to have no Fast tier.
+
+1. With Persistent selected, tap the gray bolt. It must be directly accessible
+   in the composer, at least 40px wide, with no duplicate toggle under +.
+   Expect one speed-only update (`threadId`, `serviceTier: "priority"`).
+   After success the bolt is filled amber. No model, effort or Plan change.
+2. Delay the next update, tap again, and switch threads. Only the original
+   thread should be busy. Reject the update: the original bolt remains on and
+   its alert invites a retry. Retry successfully: tier is null, bolt gray,
+   alert gone. Verify the converse failure when enabling Fast.
+3. Reload and verify the confirmed speed. Simulate a Desktop settings update
+   and check the bolt follows it without echoing another write. Select the
+   unsupported model and verify the bolt disappears.
+4. On a new draft, toggle Fast before sending. No thread settings RPC should
+   occur until a thread exists; check the tier on the first turn.
+
+Cleanup: close test contexts and discard the fixtures. Never send a real
+priority request to validate the UI.

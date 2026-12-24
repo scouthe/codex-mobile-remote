@@ -982,7 +982,7 @@
                   :models-loaded="composerModels !== undefined" :capabilities="modelCapabilities[composerSelectedModelId]" :selected-model="composerSelectedModelId"
                   :selected-reasoning-effort="selectedReasoningEffort"
                   :selected-speed-mode="selectedSpeedMode"
-                  :is-updating-speed-mode="isUpdatingSpeedMode"
+                  :speed-status="composerSpeedStatus"
                   :skills="installedSkills"
                   :thread-token-usage="selectedThreadTokenUsage"
                   :codex-quota="codexQuota"
@@ -1071,7 +1071,7 @@
                     :selected-model="composerSelectedModelId"
                     :selected-reasoning-effort="selectedReasoningEffort"
                     :selected-speed-mode="selectedSpeedMode"
-                    :is-updating-speed-mode="isUpdatingSpeedMode"
+                    :speed-status="composerSpeedStatus"
                     :skills="installedSkills"
                     :thread-token-usage="selectedThreadTokenUsage"
                     :codex-quota="codexQuota"
@@ -1595,7 +1595,7 @@ const {
   isSendingMessage,
   isInterruptingTurn,
   isSelectedThreadInterruptPending,
-  isUpdatingSpeedMode,
+  speedStatusForThread,
   error: desktopError,
   refreshAll,
   refreshSkills,
@@ -1981,6 +1981,7 @@ const composerSelectedModelId = computed(() => composerSettings.value.model)
 const composerModels = computed(() => modelIdsByProvider.value[readProviderIdForThread(composerThreadContextId.value)])
 const selectedReasoningEffort = computed(() => composerSettings.value.effort)
 const selectedSpeedMode = computed(() => speedMode(composerSettings.value))
+const composerSpeedStatus = computed(() => speedStatusForThread(composerThreadContextId.value))
 const selectedThreadPendingRequest = computed<UiServerRequest | null>(() => {
   const rows = selectedThreadServerRequests.value
   return rows.length > 0 ? rows[rows.length - 1] : null
