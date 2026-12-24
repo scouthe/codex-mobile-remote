@@ -7,6 +7,7 @@ import type {
   TaskTimelineEvent,
 } from '../types/task'
 import type { RpcNotification } from '../api/codexRpcClient'
+import { isServerRequestId } from '../userQuestions'
 
 const MAX_TIMELINE_EVENTS = 200
 
@@ -499,16 +500,19 @@ export function reduceTaskSnapshot(previous: TaskSnapshot | undefined, observati
       }
     }
     const params = asRecord(notification?.params)
-    const id = typeof params?.id === 'number' ? params.id : 0
+    const id = isServerRequestId(params?.id) ? params.id : 0
     const requestMethod = readString(params?.method) || readString(params?.requestMethod)
     const kind = requestKind(requestMethod)
+    if (kind === 'user_input' && asRecord(params?.params)?.isBlocking === false) {
+      return { ...snapshot, streamCursor: mergeStreamCursor(snapshot.streamCursor, observation.streamCursor, notification) }
+    }
     activeRequest = { id, kind, method: requestMethod, receivedAtIso: atIso }
     state = kind === 'approval' ? 'waiting_approval' : kind === 'user_input' ? 'waiting_user_input' : state
     currentActivity = activityForNotification(method, { ...params, method: requestMethod }) ?? currentActivity
     timeline = appendTimeline(snapshot, makeEvent(snapshot, kind === 'approval' ? 'approval_request' : 'user_input_request', currentActivity.label, atIso, [], 'pending'))
   } else if (method === 'server/request/resolved') {
     const params = asRecord(notification?.params)
-    const resolvedId = typeof params?.id === 'number' && Number.isInteger(params.id) ? params.id : null
+    const resolvedId = isServerRequestId(params?.id) ? params.id : null
     const resolvesCurrentRequest = resolvedId === null
       || activeRequest === null
       || activeRequest.id === resolvedId

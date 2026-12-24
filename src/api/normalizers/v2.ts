@@ -19,6 +19,7 @@ import type {
 } from '../../types/codex'
 import { normalizePathForComparison, normalizePathForUi, toProjectName } from '../../pathUtils.js'
 import { deduplicateThreadRecords } from '../../threadList.js'
+import { readAsyncQuestions } from '../../userQuestions'
 
 function toIso(seconds: number): string {
   return new Date(seconds * 1000).toISOString()
@@ -402,11 +403,13 @@ export function toUiFileChanges(changes: unknown): UiFileChange[] {
 
 function toUiMessages(item: ThreadItem): UiMessage[] {
   if (item.type === 'agentMessage') {
+    const questions = readAsyncQuestions(item)
     return [
       {
         id: item.id,
         role: 'assistant',
         text: item.text,
+        ...(questions ? { questions } : {}),
         messageType: item.type,
         ...(item.phase === 'commentary' || item.phase === 'final_answer' ? { messagePhase: item.phase } : {}),
       },

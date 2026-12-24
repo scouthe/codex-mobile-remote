@@ -79,6 +79,7 @@ import type {
   TaskWriterIdentity,
 } from '../types/task'
 import { reduceTaskSnapshot } from '../task/taskStateReducer'
+import { isBlockingRequest, isServerRequestId, readAsyncQuestions, type ServerRequestId } from '../userQuestions'
 import {
   availableEfforts, compatibleEffort, latestModelIds, normalizeReasoningEffort,
   type ModelCapabilities, type ModelSettings,
@@ -711,6 +712,7 @@ function areMessageFieldsEqual(first: UiMessage, second: UiMessage): boolean {
     first.fileChangeStatus === second.fileChangeStatus &&
     first.messageType === second.messageType &&
     first.messagePhase === second.messagePhase &&
+    (first.questions === second.questions || JSON.stringify(first.questions) === JSON.stringify(second.questions)) &&
     first.turnDurationMs === second.turnDurationMs &&
     first.turnStatus === second.turnStatus &&
     first.rawPayload === second.rawPayload &&
@@ -3864,7 +3866,7 @@ export function useDesktopState() {
     const id = row.id
     const rawMethod = readString(row.method)
     const requestParams = row.params
-    if (typeof id !== 'number' || !Number.isInteger(id) || !rawMethod) {
+    if (!isServerRequestId(id) || !rawMethod) {
       return null
     }
 
@@ -3893,6 +3895,7 @@ export function useDesktopState() {
       turnId,
       itemId,
       receivedAtIso,
+      ...(typeof row.requestKey === 'string' ? { requestKey: row.requestKey } : {}),
       params: requestParams ?? null,
     }
   }
@@ -4041,7 +4044,7 @@ export function useDesktopState() {
       ...pendingServerRequestsByThreadId.value,
       [threadId]: nextRows.sort((first, second) => first.receivedAtIso.localeCompare(second.receivedAtIso)),
     }
-    if (request.threadId) {
+    if (request.threadId && isBlockingRequest(request)) {
       const activeRequest: TaskActiveRequest = {
         id: request.id,
         kind: /approval|permission/i.test(request.method)
@@ -4057,17 +4060,18 @@ export function useDesktopState() {
     applyThreadFlags()
   }
 
-  function removePendingServerRequestById(requestId: number): void {
+  function removePendingServerRequestById(requestId: ServerRequestId, requestKey?: string): void {
+    const matches = (request: UiServerRequest) => request.id === requestId && (!requestKey || request.requestKey === requestKey)
     const affectedThreadIds = new Set<string>()
     let removedAny = false
     for (const [threadId, requests] of Object.entries(pendingServerRequestsByThreadId.value)) {
-      if (requests.some((request) => request.id === requestId) && threadId !== GLOBAL_SERVER_REQUEST_SCOPE) {
+      if (requests.some(matches) && threadId !== GLOBAL_SERVER_REQUEST_SCOPE) {
         affectedThreadIds.add(threadId)
       }
     }
     const next: Record<string, UiServerRequest[]> = {}
     for (const [threadId, requests] of Object.entries(pendingServerRequestsByThreadId.value)) {
-      const filtered = requests.filter((request) => request.id !== requestId)
+      const filtered = requests.filter(request => !matches(request))
       if (filtered.length !== requests.length) removedAny = true
       if (filtered.length > 0) {
         next[threadId] = filtered
@@ -4079,7 +4083,7 @@ export function useDesktopState() {
     }
     for (const threadId of affectedThreadIds) {
       const remaining = next[threadId] ?? []
-      const request = remaining[0]
+      const request = remaining.find(isBlockingRequest)
       updateTaskSnapshot({
         threadId,
         activeRequest: request
@@ -4095,16 +4099,19 @@ export function useDesktopState() {
     applyThreadFlags()
   }
 
-  function clearPendingServerRequestsForThread(threadId: string): void {
+  function clearPendingServerRequestsForThread(threadId: string, keepAsync = false): void {
     const normalizedThreadId = threadId.trim()
     if (!normalizedThreadId) return
     const hasRequests = Boolean(pendingServerRequestsByThreadId.value[normalizedThreadId])
     if (hasRequests) {
-      pendingServerRequestMutationVersion += 1
-      pendingServerRequestsByThreadId.value = omitKey(
-        pendingServerRequestsByThreadId.value,
-        normalizedThreadId,
-      )
+      const rows = pendingServerRequestsByThreadId.value[normalizedThreadId]
+      const remaining = keepAsync ? rows.filter(row => !isBlockingRequest(row)) : []
+      if (remaining.length !== rows.length) {
+        pendingServerRequestMutationVersion += 1
+        pendingServerRequestsByThreadId.value = remaining.length
+          ? { ...pendingServerRequestsByThreadId.value, [normalizedThreadId]: remaining }
+          : omitKey(pendingServerRequestsByThreadId.value, normalizedThreadId)
+      }
     }
     // The bridge-local request map and reducer snapshot are separate caches.
     // Clearing only the former leaves the task stuck in waiting_approval on
@@ -4137,7 +4144,7 @@ export function useDesktopState() {
       ...Object.keys(next).filter((threadId) => threadId !== GLOBAL_SERVER_REQUEST_SCOPE),
     ])
     for (const threadId of threadIds) {
-      const request = next[threadId]?.[0]
+      const request = next[threadId]?.find(isBlockingRequest)
       updateTaskSnapshot({
         threadId,
         activeRequest: request
@@ -4164,11 +4171,13 @@ export function useDesktopState() {
       return true
     }
 
-    if (notification.method === 'server/request/resolved') {
+    if (notification.method === 'server/request/resolved' || notification.method === 'serverRequest/resolved') {
       const row = asRecord(notification.params)
-      const id = row?.id
-      if (typeof id === 'number' && Number.isInteger(id)) {
-        removePendingServerRequestById(id)
+      const id = row?.id ?? row?.requestId
+      if (isServerRequestId(id)) {
+        // Even a resolution observed before hydration invalidates a stale GET.
+        pendingServerRequestMutationVersion += 1
+        removePendingServerRequestById(id, readString(row?.requestKey) || undefined)
       }
       return true
     }
@@ -4534,11 +4543,13 @@ export function useDesktopState() {
       if (!item || item.type !== 'agentMessage') return null
       const id = readString(item.id)
       const text = readString(item.text)
-      if (!id || !text) return null
+      const questions = readAsyncQuestions(item)
+      if (!id || (!text && !questions)) return null
       return {
         id,
         role: 'assistant',
         text,
+        ...(questions ? { questions } : {}),
         messageType: 'agentMessage.live',
         ...(item.phase === 'commentary' || item.phase === 'final_answer' ? { messagePhase: item.phase } : {}),
         turnId: readString(params.turnId) || undefined,
@@ -5869,7 +5880,7 @@ export function useDesktopState() {
         // a restart can finish the task without emitting a matching resolved
         // notification to this browser, so reconcile the local map from the
         // authoritative snapshot before deriving sidebar flags.
-        clearPendingServerRequestsForThread(threadId)
+        clearPendingServerRequestsForThread(threadId, inProgress)
       }
       const observedSessionRevision = detailSessionRevision?.trim() || sessionRevision
       if (sessionActivityKnown === true || observedSessionRevision) {
@@ -6399,7 +6410,7 @@ export function useDesktopState() {
     if (imageUrls.length > 0 || skills.length > 0 || fileAttachments.length > 0) return false
 
     const requests = pendingServerRequestsByThreadId.value[threadId] ?? []
-    const userInputRequests = requests.filter((request) => request.method === 'item/tool/requestUserInput')
+    const userInputRequests = requests.filter((request) => request.method === 'item/tool/requestUserInput' && isBlockingRequest(request))
     if (userInputRequests.length !== 1) return false
 
     const [request] = userInputRequests
@@ -7346,13 +7357,21 @@ export function useDesktopState() {
 
   async function respondToPendingServerRequest(reply: UiServerRequestReply): Promise<boolean> {
     try {
+      const pending = selectedThreadServerRequests.value.find(request => request.id === reply.id)
+      const requestKey = reply.requestKey ?? pending?.requestKey
       await replyToServerRequest(reply.id, {
+        ...(requestKey ? { requestKey } : {}),
         result: reply.result,
         error: reply.error,
       })
-      removePendingServerRequestById(reply.id)
+      removePendingServerRequestById(reply.id, requestKey)
       return true
     } catch (unknownError) {
+      if (unknownError instanceof CodexApiError && unknownError.status === 409) {
+        removePendingServerRequestById(reply.id, reply.requestKey)
+        await loadPendingServerRequestsFromBridge()
+        return false
+      }
       error.value = unknownError instanceof Error ? unknownError.message : 'Failed to reply to server request'
       return false
     }

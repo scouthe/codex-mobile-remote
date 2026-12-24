@@ -64,6 +64,7 @@ import type {
 import type { TaskSnapshot, TaskState, TaskActivity, TaskActiveRequest, TaskTimelineEvent, TaskWriterIdentity } from '../types/task'
 import { normalizePathForUi } from '../pathUtils.js'
 import { getTaskClientHeaders } from './codexRpcClient'
+import { isServerRequestId } from '../userQuestions'
 import { normalizeQueuedSettings, normalizeReasoningEffort, parseModelCapabilities, type ModelCapabilities, type ModelSettings } from '../modelCapabilities'
 
 type CurrentModelConfig = {
@@ -1132,9 +1133,9 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
     }
     : undefined
   const activeRequestRecord = asRecord(payload.activeRequest)
-  const activeRequest = activeRequestRecord && typeof activeRequestRecord.id === 'number'
+  const activeRequest = activeRequestRecord && isServerRequestId(activeRequestRecord.id)
     ? {
-      id: Math.trunc(activeRequestRecord.id),
+      id: activeRequestRecord.id,
       kind: activeRequestRecord.kind === 'approval' || activeRequestRecord.kind === 'user_input' ? activeRequestRecord.kind : 'other',
       method: readString(activeRequestRecord.method),
       receivedAtIso: readString(activeRequestRecord.receivedAtIso),
@@ -1403,9 +1404,9 @@ export async function getThreadLiveState(threadId: string): Promise<ThreadLiveSt
       }
       : undefined
     const activeRequestRecord = asRecord(record?.activeRequest)
-    const activeRequest = activeRequestRecord && typeof activeRequestRecord.id === 'number'
+    const activeRequest = activeRequestRecord && isServerRequestId(activeRequestRecord.id)
       ? {
-        id: Math.trunc(activeRequestRecord.id),
+        id: activeRequestRecord.id,
         kind: activeRequestRecord.kind === 'approval' || activeRequestRecord.kind === 'user_input' ? activeRequestRecord.kind : 'other',
         method: readString(activeRequestRecord.method),
         receivedAtIso: readString(activeRequestRecord.receivedAtIso),
@@ -1992,8 +1993,8 @@ export async function getThreadTerminalSnapshot(threadId: string): Promise<Threa
 }
 
 export async function replyToServerRequest(
-  id: number,
-  payload: { result?: unknown; error?: { code?: number; message: string } },
+  id: string | number,
+  payload: { requestKey?: string; result?: unknown; error?: { code?: number; message: string } },
 ): Promise<void> {
   await respondServerRequest({
     id,

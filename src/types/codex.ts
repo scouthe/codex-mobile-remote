@@ -230,6 +230,7 @@ export type UiMessage = {
   fileChangeStatus?: UiFileChangeStatus
   messageType?: string
   messagePhase?: 'commentary' | 'final_answer'
+  questions?: import('../userQuestions').AsyncQuestion[]
   turnDurationMs?: number
   turnStatus?: 'inProgress' | 'completed' | 'failed' | 'interrupted'
   rawPayload?: string
@@ -243,7 +244,8 @@ export type UiMessage = {
 }
 
 export type UiServerRequest = {
-  id: number
+  id: string | number
+  requestKey?: string
   method: string
   threadId: string
   turnId: string
@@ -253,7 +255,8 @@ export type UiServerRequest = {
 }
 
 export type UiServerRequestReply = {
-  id: number
+  id: string | number
+  requestKey?: string
   result?: unknown
   followUpMessageText?: string
   error?: {

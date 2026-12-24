@@ -1055,12 +1055,13 @@
                   <ThreadPendingRequestPanel
                     v-if="selectedThreadPendingRequest"
                     :request="selectedThreadPendingRequest"
+                    :answer="respondToPendingServerRequest"
                     :request-count="selectedThreadServerRequests.length"
                     :has-queue-above="selectedThreadQueuedMessages.length > 0"
                     @respond-server-request="onRespondServerRequest"
                   />
                   <ThreadComposer
-                    v-else
+                    v-if="!selectedThreadPendingRequest || !isBlockingRequest(selectedThreadPendingRequest)"
                     ref="threadComposerRef"
                     :active-thread-id="composerThreadContextId"
                     :cwd="composerCwd"
@@ -1309,6 +1310,7 @@ import SidebarThreadTree from './components/sidebar/SidebarThreadTree.vue'
 import ContentHeader from './components/content/ContentHeader.vue'
 import ThreadComposer from './components/content/ThreadComposer.vue'
 import ThreadPendingRequestPanel from './components/content/ThreadPendingRequestPanel.vue'
+import { isBlockingRequest } from './userQuestions'
 import QueuedMessages from './components/content/QueuedMessages.vue'
 import RateLimitStatus from './components/content/RateLimitStatus.vue'
 import ComposerDropdown from './components/content/ComposerDropdown.vue'
@@ -1984,7 +1986,7 @@ const selectedSpeedMode = computed(() => speedMode(composerSettings.value))
 const composerSpeedStatus = computed(() => speedStatusForThread(composerThreadContextId.value))
 const selectedThreadPendingRequest = computed<UiServerRequest | null>(() => {
   const rows = selectedThreadServerRequests.value
-  return rows.length > 0 ? rows[rows.length - 1] : null
+  return rows.find(isBlockingRequest) ?? rows[0] ?? null
 })
 const composerCwd = computed(() => {
   if (isHomeRoute.value) return newThreadCwd.value.trim()
@@ -2099,7 +2101,7 @@ const androidTaskSnapshot = computed<AndroidTaskSnapshot>(() => {
 
   if (pending.some((request) => isAndroidApprovalMethod(request.method))) {
     state = 'waiting_approval'
-  } else if (pending.length > 0) {
+  } else if (pending.some(isBlockingRequest)) {
     state = 'waiting_user_input'
   } else if (isSteering) {
     state = 'steering'

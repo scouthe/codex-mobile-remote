@@ -60,6 +60,15 @@ describe('normalizeThreadGroupsV2', () => {
 })
 
 describe('normalizeThreadMessagesV2', () => {
+  it('keeps asynchronous questions and options on the originating assistant item', () => {
+    const item = { type: 'agentMessage' as const, id: 'call_1', phase: 'commentary' as const,
+      delivery: 'async' as const, memoryCitation: null, text: 'Choose',
+      questions: [{ title: 'Color?', options: ['Blue', 'Green'] }] }
+    expect(normalizeThreadMessagesV2(threadReadResponseWithContent([item]))[0]).toMatchObject({
+      id: item.id, questions: item.questions,
+    })
+  })
+
   it('preserves commentary, final-answer phase and turn duration for conversation grouping', () => {
     const response = threadReadResponseWithContent([
       { type: 'agentMessage', id: 'progress', text: 'Checking files', phase: 'commentary', memoryCitation: null, delivery: null },

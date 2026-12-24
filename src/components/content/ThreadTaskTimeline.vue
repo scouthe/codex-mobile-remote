@@ -16,7 +16,7 @@
         <strong>{{ currentLabel }}<span v-if="snapshot.writerClient" class="task-timeline-writer"> · {{ snapshot.writerClient.label }} writer</span></strong>
         <span v-if="currentDetails.length > 0">{{ currentDetails.join(' · ') }}</span>
       </div>
-      <span class="task-timeline-state">{{ stateLabel }}</span>
+      <span v-if="snapshot.state !== 'waiting_user_input'" class="task-timeline-state">{{ stateLabel }}</span>
       <span v-if="events.length > 0" class="task-timeline-chevron" :class="{ 'is-open': eventsVisible }" aria-hidden="true">▶</span>
     </button>
     <ol v-if="eventsVisible" class="task-timeline-events">
@@ -37,6 +37,7 @@ import { computed, ref } from 'vue'
 import type { TaskSnapshot } from '../../types/task'
 import { compactTaskTimelineEvents } from '../../task/taskTimeline'
 import { useMobile } from '../../composables/useMobile'
+import { useUiLanguage } from '../../composables/useUiLanguage'
 
 const props = defineProps<{ snapshot: TaskSnapshot | null }>()
 
@@ -53,7 +54,9 @@ const { isMobile } = useMobile()
 const timelineExpanded = ref(false)
 const events = computed(() => compactTaskTimelineEvents(snapshot.value.timeline).slice(-8).reverse())
 const eventsVisible = computed(() => events.value.length > 0 && (!isMobile.value || timelineExpanded.value))
-const currentLabel = computed(() => snapshot.value.currentActivity.label || 'Task')
+const { t } = useUiLanguage()
+const currentLabel = computed(() => snapshot.value.state === 'waiting_user_input'
+  ? t('Waiting for your input') : snapshot.value.currentActivity.label || 'Task')
 const currentDetails = computed(() => snapshot.value.currentActivity.details)
 const stateLabel = computed(() => snapshot.value.state.replace(/_/g, ' '))
 

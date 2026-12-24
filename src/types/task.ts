@@ -65,7 +65,7 @@ export type TaskStreamCursor = {
 }
 
 export type TaskActiveRequest = {
-  id: number
+  id: string | number
   kind: 'approval' | 'user_input' | 'other'
   method: string
   receivedAtIso: string

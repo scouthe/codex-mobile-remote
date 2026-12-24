@@ -59,6 +59,7 @@ import {
   resolveCodexCommand,
   resolveRipgrepCommand,
 } from '../commandResolution.js'
+import { isBlockingRequest, isServerRequestId, readAsyncQuestions, type ServerRequestId } from '../userQuestions.js'
 import type { CollaborationModeKind, ReasoningEffort } from '../types/codex.js'
 import { normalizeQueuedSettings, normalizeReasoningEffort, type ModelSettings } from '../modelCapabilities.js'
 import { isAbsoluteLikePath } from '../pathUtils.js'
@@ -71,7 +72,7 @@ type JsonRpcCall = {
 }
 
 type JsonRpcResponse = {
-  id?: number
+  id?: ServerRequestId
   result?: unknown
   error?: {
     code: number
@@ -112,7 +113,9 @@ export type WorkspaceRootsState = {
 }
 
 type PendingServerRequest = {
-  id: number
+  id: ServerRequestId
+  requestKey?: string
+  asyncMessage?: boolean
   method: string
   params: unknown
   receivedAtIso: string
@@ -6550,7 +6553,7 @@ type TaskSnapshotResponse = {
   terminalTurnId: string
   currentActivity: { kind: string; label: string; details: string[] }
   queueDepth: number
-  activeRequest: { id: number; kind: 'approval' | 'user_input' | 'other'; method: string; receivedAtIso: string } | null
+  activeRequest: { id: ServerRequestId; kind: 'approval' | 'user_input' | 'other'; method: string; receivedAtIso: string } | null
   writerClient: {
     clientId: string
     clientType: 'desktop' | 'android' | 'web' | 'unknown'
@@ -6620,7 +6623,7 @@ export function buildTaskSnapshotResponse(
   // resurrect a waiting card on another client.
   const request = sessionActivity?.known && !sessionActivity.inProgress
     ? undefined
-    : pendingRequests.find((row) => readTaskRequestThreadId(row) === threadId)
+    : pendingRequests.find((row) => isBlockingRequest(row) && readTaskRequestThreadId(row) === threadId)
   let activeRequest = request
     ? {
       id: request.id,
@@ -6793,6 +6796,7 @@ export function buildTaskSnapshotResponse(
     } else if (event.method === 'server/request') {
       const requestRecord = asRecord(params)
       const requestMethod = readNonEmptyString(requestRecord?.method)
+      if (!isBlockingRequest({ method: requestMethod, params: requestRecord?.params })) continue
       const requestKind = classifyTaskRequest(requestMethod)
       if (requestKind === 'approval' || requestKind === 'user_input') {
         label = requestKind === 'approval' ? 'Approval required' : 'Input required'
@@ -6805,7 +6809,7 @@ export function buildTaskSnapshotResponse(
         continue
       }
     } else if (event.method === 'server/request/resolved') {
-      const resolvedId = typeof params?.id === 'number' && Number.isInteger(params.id) ? params.id : null
+      const resolvedId = isServerRequestId(params?.id) ? params.id : null
       if (resolvedId !== null && activeRequest && activeRequest.id !== resolvedId) continue
 
       // A resolved notification can be observed after the bridge-local
@@ -6813,7 +6817,7 @@ export function buildTaskSnapshotResponse(
       // contains the resolved row).  Re-select another pending request for
       // this thread when one exists; otherwise leave the waiting state.
       const nextRequest = pendingRequests.find((row) => (
-        readTaskRequestThreadId(row) === threadId && (resolvedId === null || row.id !== resolvedId)
+        isBlockingRequest(row) && readTaskRequestThreadId(row) === threadId && (resolvedId === null || row.id !== resolvedId)
       ))
       activeRequest = nextRequest
         ? {
@@ -8020,7 +8024,10 @@ export class AppServerProcess {
   private stopping = false
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason?: unknown) => void }>()
   private readonly notificationListeners = new Set<(value: AppServerNotification) => void>()
-  private readonly pendingServerRequests = new Map<number, PendingServerRequest>()
+  private readonly pendingServerRequests = new Map<ServerRequestId, PendingServerRequest>()
+  readonly threadBroker = new ThreadSessionBroker(() => this.getProcessGeneration())
+  private readonly inputRejoins = new Map<string, number>()
+  private readonly closedAsyncQuestions = new Set<string>()
   private readonly streamEventsByThreadId = new Map<string, StreamEventFrame[]>()
   // Thread metadata omits the service tier on CLI 0.163. Keep only the
   // confirmed tier, never the full settings (which also include permissions).
@@ -8243,6 +8250,8 @@ export class AppServerProcess {
     this.nextStreamSeq = 0
     this.streamEventsByThreadId.clear()
     this.serviceTierByThreadId.clear()
+    this.inputRejoins.clear()
+    this.closedAsyncQuestions.clear()
     this.streamEventHistory.length = 0
     // All projections below are tied to the previous app-server generation.
     // Keeping them after a restart can resurrect an old turn, command item,
@@ -8369,6 +8378,12 @@ export class AppServerProcess {
       return
     }
 
+    // Requests and responses use independent JSON-RPC id spaces.
+    if (typeof message.method === 'string' && isServerRequestId(message.id)) {
+      this.handleServerRequest(message.id, message.method, message.params ?? null)
+      return
+    }
+
     if (typeof message.id === 'number' && this.pending.has(message.id)) {
       const pendingRequest = this.pending.get(message.id)
       this.pending.delete(message.id)
@@ -8383,17 +8398,18 @@ export class AppServerProcess {
       return
     }
 
-    if (typeof message.method === 'string' && typeof message.id !== 'number') {
+    if (message.method === 'serverRequest/resolved') {
+      const params = asRecord(message.params)
+      const id = params?.requestId
+      if (isServerRequestId(id)) this.closeRequest(id, 'remote', readNonEmptyString(params?.threadId))
+      return
+    }
+    if (typeof message.method === 'string') {
       this.emitNotification({
         method: message.method,
         params: message.params ?? null,
       })
       return
-    }
-
-    // Handle server-initiated JSON-RPC requests (approvals, dynamic tool calls, etc.).
-    if (typeof message.id === 'number' && typeof message.method === 'string') {
-      this.handleServerRequest(message.id, message.method, message.params ?? null)
     }
   }
 
@@ -8406,10 +8422,104 @@ export class AppServerProcess {
     }
   }
 
+  // thread/read alone receives status but NOT Desktop's pending requests.
+  // Rejoin a running thread only on the official waiting flag, without
+  // changing settings, claiming the writer or materializing its history.
+  private observeInputStatus(threadId: string, status: unknown): void {
+    const flags = asRecord(status)?.activeFlags
+    if (!threadId || asRecord(status)?.type !== 'active' || !Array.isArray(flags) || !flags.includes('waitingOnUserInput')) return
+    const hasInput = () => this.listPendingServerRequests().some(row =>
+      readTaskRequestThreadId(row) === threadId && classifyTaskRequest(row.method) === 'user_input' && isBlockingRequest(row))
+    const now = Date.now()
+    if (hasInput() || (this.inputRejoins.get(threadId) ?? 0) > now) return
+    this.inputRejoins.set(threadId, Infinity)
+    const generation = this.processGeneration
+    void this.threadBroker.runExclusive(threadId, async () => {
+      // A locally started request can arrive just after the status frame.
+      await new Promise(resolve => setTimeout(resolve, 40))
+      if (generation !== this.processGeneration || !this.inputRejoins.has(threadId) || hasInput()) return
+      await this.rpc('thread/resume', { threadId, excludeTurns: true })
+    }).catch(() => {
+      // The next authoritative read can retry after a transient disconnect.
+    }).finally(() => {
+      if (generation === this.processGeneration && this.inputRejoins.has(threadId)) {
+        this.inputRejoins.set(threadId, Date.now() + 5000)
+      }
+    })
+  }
+
+  private observeQuestionItem(threadId: string, turnId: string, item: Record<string, unknown> | null): void {
+    if (!threadId || !turnId || !item) return
+    const key = (id: string) => 'async:' + JSON.stringify([threadId, turnId, id])
+    if (item.type === 'userMessage' && Array.isArray(item.content)) {
+      for (const part of item.content) {
+        const text = readNonEmptyString(asRecord(part)?.text)
+        const markup = /^<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>$/.exec(text)
+        if (!markup) continue
+        try {
+          const answers: unknown = JSON.parse(markup[1])
+          if (!Array.isArray(answers)) continue
+          for (const answer of answers) {
+            const id: unknown = JSON.parse(readNonEmptyString(asRecord(answer)?.questionItemId))
+            if (Array.isArray(id) && id[0] === 'request_user_input_async' && typeof id[1] === 'string') {
+              this.closeRequest(key(id[1]), 'remote', threadId)
+            }
+          }
+        } catch { /* A normal user message can contain example markup. */ }
+      }
+      return
+    }
+    const questions = readAsyncQuestions(item)
+    const itemId = readNonEmptyString(item.id)
+    if (!itemId || !questions) return
+    const id = key(itemId)
+    if (this.closedAsyncQuestions.has(id) || this.pendingServerRequests.has(id)) return
+    if (this.listPendingServerRequests().some(row => readTaskRequestThreadId(row) === threadId
+      && asRecord(row.params)?.itemId === itemId)) return
+    this.handleServerRequest(id, 'item/tool/requestUserInput', {
+      threadId, turnId, itemId, isBlocking: false,
+      questions: questions.map((q, i) => ({
+        id: String(i), question: q.title, header: '', isOther: true, isSecret: false,
+        options: q.options?.map(label => ({ label, description: '' })) ?? null,
+      })),
+    }, true)
+  }
+
+  private async answerAsyncMessage(request: PendingServerRequest, result: unknown): Promise<void> {
+    const params = asRecord(request.params)
+    const threadId = readTaskRequestThreadId(request)
+    const turnId = readNonEmptyString(params?.turnId)
+    const values = asRecord(asRecord(result)?.answers)
+    const questions = Array.isArray(params?.questions) ? params.questions : []
+    const answers = questions.map((_, i) => {
+      const entries = asRecord(values?.[i])?.answers
+      if (!Array.isArray(entries) || !readNonEmptyString(entries[0])) throw new Error('Answer every question')
+      return { questionItemId: JSON.stringify(['request_user_input_async', params?.itemId, i]), answer: entries[0] }
+    })
+    const text = '<send_user_message_question_reply>\n' + JSON.stringify(answers).replace(/</g, '\\u003c')
+      + '\n</send_user_message_question_reply>'
+    await this.threadBroker.runExclusive(threadId, async () => {
+      if (this.pendingServerRequests.get(request.id) !== request) throw new Error('This request is no longer pending')
+      await this.rpc('turn/steer', { threadId, expectedTurnId: turnId, input: [{ type: 'text', text }] })
+      if (this.pendingServerRequests.get(request.id) === request) this.closeRequest(request.id, 'manual', threadId)
+    })
+  }
+
   private emitNotification(notification: { method: string; params: unknown }): void {
+    if (notification.method === 'item/completed' || notification.method === 'item/started') {
+      const params = asRecord(notification.params)
+      this.observeQuestionItem(readNonEmptyString(params?.threadId), readNonEmptyString(params?.turnId), asRecord(params?.item))
+    }
     const frame = this.recordStreamEvent(notification)
     this.captureItemFromNotification(notification)
     const nThreadId = frame.threadId
+    if (nThreadId && notification.method === 'thread/status/changed') {
+      const status = asRecord(asRecord(notification.params)?.status)
+      if (!Array.isArray(status?.activeFlags) || !status.activeFlags.includes('waitingOnUserInput')) {
+        this.inputRejoins.delete(nThreadId)
+      }
+      this.observeInputStatus(nThreadId, status)
+    }
     if (notification.method === 'thread/settings/updated') {
       this.rememberServiceTier(nThreadId, asRecord(asRecord(notification.params)?.threadSettings)?.serviceTier)
     }
@@ -8436,6 +8546,17 @@ export class AppServerProcess {
         threadId: frame.threadId || undefined,
         atIso: frame.atIso,
       })
+    }
+    if (nThreadId && (notification.method === 'turn/completed' || notification.method === 'turn/interrupt')) {
+      this.inputRejoins.delete(nThreadId)
+      const params = asRecord(notification.params)
+      const ended = readNonEmptyString(asRecord(params?.turn)?.id) || readNonEmptyString(params?.turnId)
+      for (const row of this.pendingServerRequests.values()) {
+        const turnId = readNonEmptyString(asRecord(row.params)?.turnId)
+        if (readTaskRequestThreadId(row) === nThreadId && (!turnId || !ended || ended === turnId)) {
+          this.closeRequest(row.id, 'expired', nThreadId)
+        }
+      }
     }
   }
 
@@ -8676,7 +8797,7 @@ export class AppServerProcess {
     })
   }
 
-  private sendServerRequestReply(requestId: number, reply: ServerRequestReply): void {
+  private sendServerRequestReply(requestId: ServerRequestId, reply: ServerRequestReply): void {
     if (reply.error) {
       this.sendLine({
         jsonrpc: '2.0',
@@ -8693,14 +8814,23 @@ export class AppServerProcess {
     })
   }
 
-  private resolvePendingServerRequest(requestId: number, reply: ServerRequestReply): void {
+  private resolvePendingServerRequest(requestId: ServerRequestId, reply: ServerRequestReply): void {
     const pendingRequest = this.pendingServerRequests.get(requestId)
     if (!pendingRequest) {
       throw new Error(`No pending server request found for id ${String(requestId)}`)
     }
-    this.pendingServerRequests.delete(requestId)
-
     this.sendServerRequestReply(requestId, reply)
+    this.closeRequest(requestId, 'manual')
+  }
+
+  private closeRequest(requestId: ServerRequestId, mode: string, expectedThreadId?: string): void {
+    const pendingRequest = this.pendingServerRequests.get(requestId)
+    if (!pendingRequest || (expectedThreadId && readTaskRequestThreadId(pendingRequest) !== expectedThreadId)) return
+    this.pendingServerRequests.delete(requestId)
+    if (pendingRequest.asyncMessage && typeof requestId === 'string') {
+      this.closedAsyncQuestions.add(requestId)
+      if (this.closedAsyncQuestions.size > 512) this.closedAsyncQuestions.delete(this.closedAsyncQuestions.values().next().value as string)
+    }
     const threadId = readTaskRequestThreadIdValue(pendingRequest.params)
     this.emitNotification({
       method: 'server/request/resolved',
@@ -8708,7 +8838,8 @@ export class AppServerProcess {
         id: requestId,
         method: pendingRequest.method,
         threadId,
-        mode: 'manual',
+        mode,
+        requestKey: pendingRequest.requestKey,
         resolvedAtIso: new Date().toISOString(),
       },
     })
@@ -8723,7 +8854,7 @@ export class AppServerProcess {
     return await this.chatgptAuthRefreshPromise
   }
 
-  private async handleChatgptAuthTokensRefreshRequest(requestId: number, params: unknown): Promise<void> {
+  private async handleChatgptAuthTokensRefreshRequest(requestId: ServerRequestId, params: unknown): Promise<void> {
     const requestParams = asRecord(params)
     const previousAccountId = readNonEmptyString(requestParams?.previousAccountId ?? requestParams?.previous_account_id)
     try {
@@ -8751,14 +8882,17 @@ export class AppServerProcess {
     }
   }
 
-  private handleServerRequest(requestId: number, method: string, params: unknown): void {
+  private handleServerRequest(requestId: ServerRequestId, method: string, params: unknown, asyncMessage = false): void {
     if (method === 'account/chatgptAuthTokens/refresh') {
       void this.handleChatgptAuthTokensRefreshRequest(requestId, params)
       return
     }
 
+    if (this.pendingServerRequests.has(requestId)) return
     const pendingRequest: PendingServerRequest = {
       id: requestId,
+      requestKey: randomUUID(),
+      ...(asyncMessage ? { asyncMessage: true } : {}),
       method,
       params,
       receivedAtIso: new Date().toISOString(),
@@ -8860,6 +8994,24 @@ export class AppServerProcess {
       invalidateThreadHistoryPages(this, readNonEmptyString(asRecord(params)?.threadId))
     }
     const result = await this.call(method, params)
+    if (method === 'thread/turns/list' || method === 'thread/read') {
+      const payload = asRecord(result)
+      const turns = method === 'thread/turns/list' ? payload?.data : asRecord(payload?.thread)?.turns
+      if (Array.isArray(turns)) {
+        for (const turn of turns) {
+          if (turn?.status !== 'inProgress' || !Array.isArray(turn.items)) continue
+          const id = readNonEmptyString(asRecord(params)?.threadId)
+          for (const item of turn.items) this.observeQuestionItem(id, turn.id, asRecord(item))
+        }
+      }
+    }
+    if (method === 'thread/read' || method === 'thread/list') {
+      const record = asRecord(result)
+      for (const row of Array.isArray(record?.data) ? record.data : [record?.thread]) {
+        const thread = asRecord(row)
+        this.observeInputStatus(readNonEmptyString(thread?.id), thread?.status)
+      }
+    }
     if (method === 'thread/settings/update' || method === 'turn/start') {
       const request = asRecord(params)
       this.rememberServiceTier(readNonEmptyString(request?.threadId), request?.serviceTier)
@@ -8965,10 +9117,13 @@ export class AppServerProcess {
     }
 
     const id = body.id
-    if (typeof id !== 'number' || !Number.isInteger(id)) {
-      throw new Error('Invalid response payload: "id" must be an integer')
+    if (!isServerRequestId(id)) throw new Error('Invalid response payload: expected a request ID')
+    if (body.requestKey !== undefined && this.pendingServerRequests.get(id)?.requestKey !== body.requestKey) {
+      throw new Error('This request is no longer pending')
     }
 
+    const request = this.pendingServerRequests.get(id)
+    if (request?.asyncMessage) return this.answerAsyncMessage(request, body.result)
     const rawError = asRecord(body.error)
     if (rawError) {
       const message = typeof rawError.message === 'string' && rawError.message.trim().length > 0
@@ -9514,7 +9669,7 @@ function getSharedBridgeState(): SharedBridgeState {
 
   const appServer = new AppServerProcess()
   const terminalManager = new ThreadTerminalManager()
-  const threadBroker = new ThreadSessionBroker(() => appServer.getProcessGeneration())
+  const threadBroker = appServer.threadBroker
   const backendQueueProcessor = new BackendQueueProcessor(appServer, threadBroker)
   const created: SharedBridgeState = {
     version: SHARED_BRIDGE_VERSION,
@@ -11000,7 +11155,13 @@ export function createCodexBridgeMiddleware(options: { passwordConfigured?: bool
 
       if (req.method === 'POST' && url.pathname === '/codex-api/server-requests/respond') {
         const payload = await readJsonBody(req)
-        await appServer.respondToServerRequest(payload)
+        try {
+          await appServer.respondToServerRequest(payload)
+        } catch (error) {
+          if (!/no pending server request|no longer pending/i.test(getErrorMessage(error, ''))) throw error
+          setJson(res, 409, { error: 'This request is no longer pending' })
+          return
+        }
         setJson(res, 200, { ok: true })
         return
       }

@@ -1,5 +1,10 @@
 <template>
-  <section v-if="request" class="thread-pending-request">
+  <ThreadQuestionCard
+    v-if="request?.method === 'item/tool/requestUserInput'"
+    :key="request.requestKey ?? JSON.stringify([request.threadId, request.id, request.itemId])"
+    :request="request" :request-count="requestCount ?? 1" :answer="answer"
+  />
+  <section v-else-if="request" class="thread-pending-request">
     <article
       class="thread-pending-request-shell"
       :class="{ 'thread-pending-request-shell--no-top-radius': hasQueueAbove }"
@@ -163,54 +168,6 @@
           </footer>
         </section>
 
-        <section v-else-if="request.method === 'item/tool/requestUserInput'" class="thread-pending-request-user-input">
-          <div
-            v-for="question in readToolQuestions(request)"
-            :key="`${request.id}:${question.id}`"
-            class="thread-pending-request-question"
-          >
-            <p class="thread-pending-request-question-title">{{ question.header || question.question }}</p>
-            <p v-if="question.question" class="thread-pending-request-question-text">{{ question.question }}</p>
-
-            <div v-if="question.options.length > 0" class="thread-pending-request-question-options">
-              <div class="thread-pending-request-select-wrap">
-                <span class="thread-pending-request-select-label">{{ t('Choice') }}</span>
-                <ComposerDropdown
-                  class="thread-pending-request-dropdown"
-                  :model-value="readQuestionAnswer(request.id, question.id, question.options[0]?.label || '')"
-                  :options="toolQuestionOptions(question)"
-                  :placeholder="t('Choice')"
-                  @update:model-value="onQuestionAnswerChange(request.id, question.id, $event)"
-                />
-              </div>
-
-              <p
-                v-if="selectedOptionDescription(request.id, question.id, question.options)"
-                class="thread-pending-request-question-description"
-              >
-                {{ selectedOptionDescription(request.id, question.id, question.options) }}
-              </p>
-            </div>
-
-            <label v-if="question.isOther" class="thread-pending-request-input-wrap">
-              <span class="thread-pending-request-select-label">{{ t('Other answer') }}</span>
-              <input
-                class="thread-pending-request-input"
-                type="text"
-                :value="readQuestionOtherAnswer(request.id, question.id)"
-                :placeholder="t('Other answer')"
-                @input="onQuestionOtherAnswerInput(request.id, question.id, $event)"
-              />
-            </label>
-          </div>
-
-          <footer class="thread-pending-request-footer">
-            <button type="button" class="thread-pending-request-primary" @click="onRespondToolRequestUserInput(request)">
-              {{ t('Send') }}
-            </button>
-          </footer>
-        </section>
-
         <section v-else-if="request.method === 'item/tool/call'" class="thread-pending-request-actions">
           <button type="button" class="thread-pending-request-primary" @click="onRespondToolCallFailure(request)">
             {{ t('Fail Tool Call') }}
@@ -238,20 +195,13 @@ import { computed, ref, watch } from 'vue'
 import type { UiServerRequest, UiServerRequestReply } from '../../types/codex'
 import { useUiLanguage } from '../../composables/useUiLanguage'
 import ComposerDropdown from './ComposerDropdown.vue'
+import ThreadQuestionCard from './ThreadQuestionCard.vue'
 
 type ApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
 
 type ApprovalOption = {
   id: Exclude<ApprovalDecision, 'cancel' | 'decline'>
   label: string
-}
-
-type ParsedToolQuestion = {
-  id: string
-  header: string
-  question: string
-  isOther: boolean
-  options: Array<{ label: string; description: string }>
 }
 
 type McpElicitationFieldOption = {
@@ -273,6 +223,7 @@ type McpElicitationField = {
 
 const props = defineProps<{
   request: UiServerRequest | null
+  answer: (reply: UiServerRequestReply) => Promise<boolean>
   requestCount?: number
   hasQueueAbove?: boolean
 }>()
@@ -283,8 +234,6 @@ const emit = defineEmits<{
 
 const selectedApprovalDecision = ref<ApprovalDecision>('accept')
 const approvalFreeformText = ref('')
-const toolQuestionAnswers = ref<Record<string, string>>({})
-const toolQuestionOtherAnswers = ref<Record<string, string>>({})
 const mcpElicitationAnswers = ref<Record<string, string | number | boolean | string[] | null>>({})
 const mcpElicitationValidationError = ref('')
 const { t } = useUiLanguage()
@@ -356,7 +305,6 @@ function readRequestReason(request: UiServerRequest): string {
 function requestPanelTitle(request: UiServerRequest): string {
   if (isApprovalRequest(request)) return 'Awaiting approval'
   if (isMcpElicitationRequest(request)) return 'MCP server input required'
-  if (request.method === 'item/tool/requestUserInput') return 'Awaiting response'
   if (request.method === 'item/tool/call') return 'Tool call waiting for response'
   return request.method
 }
@@ -368,7 +316,6 @@ function requestPanelPrompt(request: UiServerRequest): string {
   if (isFileApprovalRequest(request)) return 'Do you want to make these changes?'
   if (isPermissionsApprovalRequest(request)) return 'Do you want to grant these permissions?'
   if (isMcpElicitationRequest(request)) return 'An MCP server needs your input before Codex can continue.'
-  if (request.method === 'item/tool/requestUserInput') return 'Codex needs your answer before it can continue.'
   return 'Codex is waiting for a response before it can continue.'
 }
 
@@ -451,8 +398,6 @@ watch(
   () => props.request?.id ?? 0,
   () => {
     approvalFreeformText.value = ''
-    toolQuestionAnswers.value = {}
-    toolQuestionOtherAnswers.value = {}
     mcpElicitationAnswers.value = {}
     mcpElicitationValidationError.value = ''
     selectedApprovalDecision.value = approvalOptions.value[0]?.id ?? 'accept'
@@ -471,87 +416,7 @@ watch(
   { immediate: true },
 )
 
-function toolQuestionKey(requestId: number, questionId: string): string {
-  return `${String(requestId)}:${questionId}`
-}
-
-function readToolQuestions(request: UiServerRequest): ParsedToolQuestion[] {
-  const params = asRecord(request.params)
-  const questions = Array.isArray(params?.questions) ? params.questions : []
-  const parsed: ParsedToolQuestion[] = []
-
-  for (const row of questions) {
-    const question = asRecord(row)
-    if (!question) continue
-
-    const id = readString(question.id)
-    if (!id) continue
-
-    const options = Array.isArray(question.options)
-      ? question.options
-        .map((option) => asRecord(option))
-        .map((option) => ({
-          label: readString(option?.label),
-          description: readString(option?.description),
-        }))
-        .filter((option) => option.label.length > 0)
-      : []
-
-    parsed.push({
-      id,
-      header: readString(question.header),
-      question: readString(question.question),
-      isOther: question.isOther === true,
-      options,
-    })
-  }
-
-  return parsed
-}
-
-function readQuestionAnswer(requestId: number, questionId: string, fallback: string): string {
-  const key = toolQuestionKey(requestId, questionId)
-  const saved = toolQuestionAnswers.value[key]
-  if (typeof saved === 'string' && saved.length > 0) return saved
-  return fallback
-}
-
-function readQuestionOtherAnswer(requestId: number, questionId: string): string {
-  return toolQuestionOtherAnswers.value[toolQuestionKey(requestId, questionId)] ?? ''
-}
-
-function onQuestionAnswerChange(requestId: number, questionId: string, value: string): void {
-  const key = toolQuestionKey(requestId, questionId)
-  toolQuestionAnswers.value = {
-    ...toolQuestionAnswers.value,
-    [key]: value,
-  }
-}
-
-function toolQuestionOptions(question: ParsedToolQuestion): Array<{ value: string; label: string }> {
-  return question.options.map((option) => ({ value: option.label, label: option.label }))
-}
-
-function onQuestionOtherAnswerInput(requestId: number, questionId: string, event: Event): void {
-  const target = event.target
-  if (!(target instanceof HTMLInputElement)) return
-  const key = toolQuestionKey(requestId, questionId)
-  toolQuestionOtherAnswers.value = {
-    ...toolQuestionOtherAnswers.value,
-    [key]: target.value,
-  }
-}
-
-function selectedOptionDescription(
-  requestId: number,
-  questionId: string,
-  options: Array<{ label: string; description: string }>,
-): string {
-  const selected = readQuestionAnswer(requestId, questionId, options[0]?.label || '')
-  return options.find((option) => option.label === selected)?.description ?? ''
-}
-
-function mcpElicitationAnswerKey(requestId: number, fieldKey: string): string {
+function mcpElicitationAnswerKey(requestId: UiServerRequest['id'], fieldKey: string): string {
   return `${String(requestId)}:${fieldKey}`
 }
 
@@ -704,25 +569,25 @@ function readMcpElicitationInputType(schema: Record<string, unknown>): string {
   return 'text'
 }
 
-function readMcpElicitationFieldValue(requestId: number, field: McpElicitationField): string | number | boolean | string[] | null {
+function readMcpElicitationFieldValue(requestId: UiServerRequest['id'], field: McpElicitationField): string | number | boolean | string[] | null {
   const saved = mcpElicitationAnswers.value[mcpElicitationAnswerKey(requestId, field.key)]
   if (saved !== undefined) return saved
   return field.defaultValue
 }
 
-function readMcpElicitationMultiValue(requestId: number, field: McpElicitationField): string[] {
+function readMcpElicitationMultiValue(requestId: UiServerRequest['id'], field: McpElicitationField): string[] {
   const value = readMcpElicitationFieldValue(requestId, field)
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
 }
 
-function onMcpElicitationFieldInput(requestId: number, field: McpElicitationField, event: Event): void {
+function onMcpElicitationFieldInput(requestId: UiServerRequest['id'], field: McpElicitationField, event: Event): void {
   const target = event.target
   if (!(target instanceof HTMLInputElement)) return
 
   onMcpElicitationFieldValueChange(requestId, field, target.value)
 }
 
-function onMcpElicitationFieldValueChange(requestId: number, field: McpElicitationField, rawValue: string): void {
+function onMcpElicitationFieldValueChange(requestId: UiServerRequest['id'], field: McpElicitationField, rawValue: string): void {
   const nextValue =
     field.kind === 'number'
       ? rawValue
@@ -735,7 +600,7 @@ function onMcpElicitationFieldValueChange(requestId: number, field: McpElicitati
   mcpElicitationValidationError.value = ''
 }
 
-function onMcpElicitationBooleanChange(requestId: number, field: McpElicitationField, value: string): void {
+function onMcpElicitationBooleanChange(requestId: UiServerRequest['id'], field: McpElicitationField, value: string): void {
   let nextValue: boolean | null = null
   if (value === 'true') nextValue = true
   else if (value === 'false') nextValue = false
@@ -748,7 +613,7 @@ function onMcpElicitationBooleanChange(requestId: number, field: McpElicitationF
 }
 
 function onMcpElicitationMultiToggle(
-  requestId: number,
+  requestId: UiServerRequest['id'],
   field: McpElicitationField,
   optionValue: string,
   event: Event,
@@ -790,7 +655,7 @@ function mcpSingleEnumOptions(field: McpElicitationField): Array<{ value: string
   return options
 }
 
-function isMcpElicitationFieldAnswered(requestId: number, field: McpElicitationField): boolean {
+function isMcpElicitationFieldAnswered(requestId: UiServerRequest['id'], field: McpElicitationField): boolean {
   const value = readMcpElicitationFieldValue(requestId, field)
   if (field.kind === 'multiEnum') {
     return Array.isArray(value) && value.length > 0
@@ -918,23 +783,6 @@ function onRespondMcpElicitation(request: UiServerRequest, action: 'accept' | 'd
   emit('respondServerRequest', {
     id: request.id,
     result,
-  })
-}
-
-function onRespondToolRequestUserInput(request: UiServerRequest): void {
-  const questions = readToolQuestions(request)
-  const answers: Record<string, { answers: string[] }> = {}
-
-  for (const question of questions) {
-    const selected = readQuestionAnswer(request.id, question.id, question.options[0]?.label || '')
-    const other = readQuestionOtherAnswer(request.id, question.id).trim()
-    const values = [selected, other].map((value) => value.trim()).filter((value) => value.length > 0)
-    answers[question.id] = { answers: values }
-  }
-
-  emit('respondServerRequest', {
-    id: request.id,
-    result: { answers },
   })
 }
 

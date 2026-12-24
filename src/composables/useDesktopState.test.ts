@@ -2401,6 +2401,31 @@ describe.sequential('pending request state hydration', () => {
     expect(state.selectedTaskSnapshot.value?.activeRequest).toBeNull()
   })
 
+  it('recovers string IDs, lets nonblocking questions coexist with an active turn and handles remote answers', async () => {
+    installTestWindow()
+    gatewayMocks.getThreadGroupsPage.mockImplementation(() => new Promise(() => {}))
+    const request = { id: 'ask:0', requestKey: 'unique', method: 'item/tool/requestUserInput', params: {
+      threadId: 'q', turnId: 'a', isBlocking: false, questions: [{ id: 'color', question: 'Which color?' }],
+    } }
+    gatewayMocks.getPendingServerRequests.mockResolvedValue([request])
+    const state = useDesktopState()
+    state.primeSelectedThread('q')
+    state.startPolling()
+    const emit = gatewayMocks.subscribeCodexNotifications.mock.calls.at(-1)![0]
+    await vi.waitFor(() => expect(state.selectedThreadServerRequests.value[0]?.id).toBe('ask:0'))
+    emit({ method: 'turn/started', params: { threadId: 'q', turn: { id: 'a' } } })
+    emit({ method: 'server/request', params: request })
+    expect(state.selectedTaskSnapshot.value?.state).not.toBe('waiting_user_input')
+    expect(state.selectedTaskSnapshot.value?.activeRequest).toBeNull()
+    emit({ method: 'server/request', params: { ...request, id: 0, params: { ...request.params, isBlocking: true } } })
+    expect(state.selectedTaskSnapshot.value?.state).toBe('waiting_user_input')
+    emit({ method: 'serverRequest/resolved', params: { threadId: 'q', requestId: 0 } })
+    expect(state.selectedThreadServerRequests.value.map(r => r.id)).toEqual(['ask:0'])
+    await state.respondToPendingServerRequest({ id: 'ask:0', result: { answers: { color: { answers: ['Blue'] } } } })
+    expect(gatewayMocks.replyToServerRequest).toHaveBeenCalledWith('ask:0', expect.objectContaining({ requestKey: 'unique' }))
+    state.stopPolling()
+  })
+
   it('does not resurrect a resolved request from a stale reconnect response', async () => {
     installTestWindow()
     let notificationHandler: (notification: { method: string; params?: unknown }) => void = () => {}

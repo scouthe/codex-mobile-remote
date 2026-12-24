@@ -16,7 +16,8 @@ export type RpcNotification = {
 }
 
 type ServerRequestReplyBody = {
-  id: number
+  id: string | number
+  requestKey?: string
   result?: unknown
   error?: {
     code?: number
