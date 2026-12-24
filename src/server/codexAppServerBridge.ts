@@ -51,7 +51,7 @@ import { handleCustomEndpointProxyRequest } from './customEndpointProxy.js'
 import { ThreadTerminalManager } from './terminalManager.js'
 import { ThreadSessionBroker } from './threadSessionBroker.js'
 import { advanceTaskProgress, taskTimestamp, type TaskProgress } from '../task/taskProgress.js'
-import { readRecentReview, startIdleReview } from './threadReview.js'
+import { finishReview, readRecentReview, resetReviewStarts, ReviewBusyError, startIdleReview } from './threadReview.js'
 import { ThreadSessionActivityReader, type ThreadSessionActivity } from './threadSessionActivity.js'
 import { countTurnsFromTarget, invalidateThreadHistoryPages, readOfficialThreadPage } from './threadHistoryPager.js'
 import { ThreadListSupplementCache } from './threadListSupplementCache.js'
@@ -8259,6 +8259,7 @@ export class AppServerProcess {
     this.streamEpoch = randomUUID()
     this.nextStreamSeq = 0
     this.streamEventsByThreadId.clear()
+    resetReviewStarts(this)
     this.serviceTierByThreadId.clear()
     this.inputRejoins.clear()
     this.closedAsyncQuestions.clear()
@@ -8561,6 +8562,7 @@ export class AppServerProcess {
       this.inputRejoins.delete(nThreadId)
       const params = asRecord(notification.params)
       const ended = readNonEmptyString(asRecord(params?.turn)?.id) || readNonEmptyString(params?.turnId)
+      finishReview(this, nThreadId, ended)
       for (const row of this.pendingServerRequests.values()) {
         const turnId = readNonEmptyString(asRecord(row.params)?.turnId)
         if (readTaskRequestThreadId(row) === nThreadId && (!turnId || !ended || ended === turnId)) {
@@ -10468,6 +10470,10 @@ export function createCodexBridgeMiddleware(options: { passwordConfigured?: bool
 	              return
 	            }
 	          }
+          if (error instanceof ReviewBusyError) {
+            setJson(res, 409, { error: error.message })
+            return
+          }
           if (body.method === 'thread/read' && isThreadMaterializationPendingError(error)) {
             const params = asRecord(body.params)
             const threadId = typeof params?.threadId === 'string' ? params.threadId.trim() : ''

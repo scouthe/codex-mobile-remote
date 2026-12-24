@@ -35,6 +35,19 @@ describe('inline code review', () => {
     expect(findings[0].rawText).not.toContain('Invalid')
   })
 
+  it('shows a busy message for concurrent clients and allows a later retry', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply(null))
+      .mockResolvedValueOnce(Response.json({ error: 'busy' }, { status: 409 })).mockResolvedValueOnce(opened()))
+    const vm = useThreadReview()
+    vm.open('t')
+    await vm.start(scope)
+    expect(vm.state.error).toBe('This chat is busy. Try again later.')
+    expect(vm.state.starting).toBe(false)
+    await vm.start(scope)
+    expect(vm.state.running).toBe(true)
+    expect(vm.state.error).toBe('')
+  })
+
   it('handles fast events before HTTP, deduplicates starts and ignores other threads and stale reads', async () => {
     let finish!: (value: Response) => void
     const stale = new Promise<Response>(resolve => { finish = resolve })

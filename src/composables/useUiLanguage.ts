@@ -5,6 +5,7 @@ export type UiLanguage = 'en' | 'zh-CN'
 const UI_LANGUAGE_STORAGE_KEY = 'codex-web-local.ui-language.v1'
 
 const zhCN: Record<string, string> = {
+  'This chat is busy. Try again later.': '当前会话忙碌，请稍后再试。',
   'Long tasks': '长任务看板',
   'Active in loaded chats': '进行中 / 已加载',
   'No Persistent chats loaded. Enable Persistent in the composer to track a long task.': '已加载的会话中暂无长任务。可以在输入框开启「持续执行」。',

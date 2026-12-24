@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import { CodexApiError } from '../api/codexErrors'
 import {
   getThreadReviewResult, parseReviewText, startThreadReview,
   type RecentReview, type RpcNotification,
@@ -62,7 +63,9 @@ export function useThreadReview() {
       }
     } catch (error) {
       if (current === generation && before === revision) {
-        state.error = error instanceof Error ? error.message : 'Failed to start review'
+        state.error = error instanceof CodexApiError && error.status === 409
+          ? 'This chat is busy. Try again later.'
+          : error instanceof Error ? error.message : 'Failed to start review'
       }
     } finally {
       if (current === generation) state.starting = false

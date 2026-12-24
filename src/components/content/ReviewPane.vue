@@ -916,6 +916,10 @@ watch(selectedBaseBranch, (branch, previous) => {
   void loadSnapshot()
 })
 
+watch(() => props.isThreadInProgress, (active, previous) => {
+  if (previous && !active && props.review.state.running) void props.review.refresh()
+})
+
 watch(selectedFile, (file) => {
   if (!file) return
   expandFileAncestors(file.id)
