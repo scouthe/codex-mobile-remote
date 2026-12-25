@@ -36,6 +36,9 @@
       <p v-if="failed" role="alert" class="question-error">{{ t('Could not send your answers. Try again.') }}</p>
       <footer class="question-actions">
         <button v-if="index" type="button" :disabled="saving" @click="index--">{{ t('Previous question') }}</button>
+        <button type="button" class="question-skip" :disabled="saving" @click="advance($event, true)">
+          {{ skipWillSend ? t('Skip & send') : t('Skip') }}
+        </button>
         <button type="button" class="question-confirm" :disabled="saving || !canAdvance" @click="advance">
           {{ saving ? t('Submitting…') : index + 1 < questions.length ? t('Next question') : t('Submit answers') }}
         </button>
@@ -65,6 +68,7 @@ const saving = ref(false)
 const failed = ref(false)
 const choices = ref<number[]>([])
 const drafts = ref<string[]>([])
+const skipped = ref<boolean[]>([])
 const current = computed(() => questions.value[index.value])
 const selected = computed(() => choices.value[index.value])
 const draft = computed(() => drafts.value[index.value] ?? '')
@@ -89,19 +93,24 @@ function value(i: number): string {
 }
 
 const canAdvance = computed(() => Boolean(value(index.value)))
+const skipWillSend = computed(() => index.value === questions.value.length - 1
+  && skipped.value.slice(0, index.value).some(skip => !skip))
 
-async function advance(event: Event) {
-  if (saving.value || !canAdvance.value || (event instanceof KeyboardEvent && event.isComposing)) return
+async function advance(event: Event, skip = false) {
+  if (saving.value || (!skip && !canAdvance.value) || (event instanceof KeyboardEvent && event.isComposing)) return
+  skipped.value[index.value] = skip
   if (index.value + 1 < questions.value.length) {
     index.value++
     return
   }
-  const missing = questions.value.findIndex((_, i) => !value(i))
+  const missing = questions.value.findIndex((_, i) => !skipped.value[i] && !value(i))
   if (missing >= 0) {
     index.value = missing
     return
   }
-  const answers = Object.fromEntries(questions.value.map((q, i) => [q.id, { answers: [value(i)] }]))
+  // Omit skipped IDs, including any text typed before pressing Skip.
+  const answers = Object.fromEntries(questions.value.flatMap((q, i) =>
+    skipped.value[i] ? [] : [[q.id, { answers: [value(i)] }]]))
   saving.value = true
   failed.value = false
   try {
@@ -143,8 +152,9 @@ async function advance(event: Event) {
   @apply mt-1 block w-full resize-none rounded-xl border border-zinc-200 bg-transparent px-3 py-2 text-base text-zinc-900 outline-none;
 }
 .question-text.is-selected :is(input, textarea), .question-text :focus { @apply border-zinc-500; }
-.question-actions button { @apply min-h-10 rounded-full border-0 bg-transparent px-4 text-sm; }
-.question-actions .question-confirm { @apply ml-auto bg-zinc-900 text-white; }
+.question-actions button { @apply min-h-10 rounded-full border-0 bg-transparent px-2 text-sm sm:px-4; }
+.question-actions .question-skip { @apply ml-auto border border-zinc-300 px-3 text-zinc-700; }
+.question-actions .question-confirm { @apply bg-zinc-900 px-3 text-white; }
 .question-card button:disabled { @apply cursor-not-allowed opacity-45; }
 .question-error { @apply m-0 text-xs text-red-600; }
 </style>

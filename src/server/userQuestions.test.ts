@@ -15,6 +15,52 @@ function fixture() {
 }
 
 describe('shared app-server questions', () => {
+  it('resolves a blocking skip with the official empty answer map, not an option or an interrupt', async () => {
+    const { server, ask, send, rpc } = fixture()
+    ask(0)
+    const [request] = server.listPendingServerRequests()
+    const skip = { id: 0, requestKey: request.requestKey, result: { answers: {} } }
+    await server.respondToServerRequest(skip)
+    expect(send).toHaveBeenCalledExactlyOnceWith({ jsonrpc: '2.0', id: 0, result: { answers: {} } })
+    await expect(server.respondToServerRequest(skip)).rejects.toThrow('no longer pending')
+    expect(server.listPendingServerRequests()).toHaveLength(0)
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('dismisses an async skip across web clients without sending an empty steer or reopening on replay', async () => {
+    const { server, receive, rpc, notify, send } = fixture()
+    const message = { method: 'item/completed', params: { threadId: 'test', turnId: 'turn',
+      item: { type: 'agentMessage', id: 'async1', questions: [{ title: 'Color?', options: ['Blue'] }] },
+    } }
+    receive(message)
+    const [request] = server.listPendingServerRequests()
+    const skip = { id: request.id, requestKey: request.requestKey, result: { answers: {} } }
+    await expect(server.respondToServerRequest({ ...skip, result: {} })).rejects.toThrow()
+    await server.respondToServerRequest(skip)
+    receive(message)
+    expect(server.listPendingServerRequests()).toHaveLength(0)
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      method: 'server/request/resolved', params: expect.objectContaining({ id: request.id, mode: 'skipped' }),
+    }))
+    expect(send).not.toHaveBeenCalled()
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('keeps original indexes when only some asynchronous questions are answered', async () => {
+    const { server, receive, rpc } = fixture()
+    receive({ method: 'item/completed', params: { threadId: 'test', turnId: 'turn',
+      item: { type: 'agentMessage', id: 'batch', questions: [{ title: 'First?' }, { title: 'Second?' }] },
+    } })
+    const [request] = server.listPendingServerRequests()
+    await server.respondToServerRequest({ id: request.id, requestKey: request.requestKey,
+      result: { answers: { 1: { answers: ['yes'] } } },
+    })
+    const input = rpc.mock.calls[0][1] as { input: Array<{ text: string }> }
+    expect(JSON.parse(input.input[0].text.split('\n')[1])).toEqual([
+      { questionItemId: '["request_user_input_async","batch",1]', question: 'Second?', answer: 'yes' },
+    ])
+  })
+
   it('guides the originating turn once for an asynchronous message and ignores replay', async () => {
     const { receive, rpc, server } = fixture()
     const item = { id: 'call_1', type: 'agentMessage', delivery: 'async', text: 'Choose',

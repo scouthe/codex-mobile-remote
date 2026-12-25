@@ -74,6 +74,14 @@
    Drop a question event, then load a fast or live snapshot: only this
    thread's pending questions should reappear, without blocking the composer.
    Resolve one while a snapshot is in flight and verify it stays dismissed.
+8. Tap Skip with no choice and again in a new question after typing a draft.
+   Verify no draft, default option or fake user message is submitted. A blocking
+   request resolves with an empty answer map and the turn resumes. An optional
+   message closes across web tabs without steering. Retry after a simulated
+   network error; the previous choice or text must still be available.
+9. In a two-question card, skip the first and answer the second. Check that
+   only the original second ID is present. Repeat in reverse order: the final
+   button reads Skip & send and submits just the first answer.
 
 #### Cleanup
 - Close temporary clients and stop only the test containers. Discard the

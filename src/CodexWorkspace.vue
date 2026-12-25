@@ -1062,8 +1062,8 @@
                     @hide="onHideSelectedThreadTerminal"
                     @terminal-focus-change="onTerminalFocusChange"
                   />
-                  <div v-if="answerSent && !selectedThreadPendingRequest" class="question-sent" role="status">
-                    {{ t('Answer sent to the current task') }}
+                  <div v-if="answerNotice && !selectedThreadPendingRequest" class="question-sent" role="status">
+                    {{ t(answerNotice) }}
                   </div>
                   <ThreadPendingRequestPanel
                     v-if="selectedThreadPendingRequest"
@@ -3866,13 +3866,13 @@ function onRequestProjectGitStatus(projectName: string): void {
 
 // The pending card may be removed by a socket event before the HTTP response.
 // Keep the receipt on this thread and only show it after a successful submit.
-const answerSent = ref(false)
+const answerNotice = ref('')
 let answerNoticeTimer: number | undefined
 let answerRevision = 0
 
 function clearAnswerNotice(): void {
   answerRevision++
-  answerSent.value = false
+  answerNotice.value = ''
   window.clearTimeout(answerNoticeTimer)
 }
 
@@ -3884,7 +3884,8 @@ async function submitQuestionAnswer(reply: UiServerRequestReply): Promise<boolea
   const revision = answerRevision
   const sent = await respondToPendingServerRequest(reply)
   if (sent && revision === answerRevision) {
-    answerSent.value = true
+    const answers = (reply.result as { answers?: object } | undefined)?.answers
+    answerNotice.value = answers && Object.keys(answers).length === 0 ? 'Question skipped' : 'Answer sent to the current task'
     answerNoticeTimer = window.setTimeout(clearAnswerNotice, 3500)
   }
   return sent
