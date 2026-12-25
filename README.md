@@ -3,13 +3,16 @@
 通过网页或 Android App，远程使用 Linux 主机上的 Codex 和 DeepSeek Harness（DSH）。
 Codex 继续与连接同一官方 app-server 的 Codex Desktop 同步；DSH 直接使用本机已有的原生网页及其模型、插件和历史。
 
-## 我的电脑：Codex++ 2.9.19 普通版（仅核验身份）
+## 我的电脑：Ubuntu 与 Windows 对话共用 5900
 
-保留 Windows 安装版时，选择「我的电脑 → 普通版」，或访问 `/#/windows-view`。独立测试监听器 `src/cli/identityServer.ts` 直接显示此页面，不启动本机 Codex、V1 工作区或会话订阅。
+Windows 可保留 Codex++ 2.9.19 安装版。手机只连接原来的 Ubuntu Codex Remote；Ubuntu 主动通过局域网或 Tailscale 的 HTTPS/WSS 访问 Windows。无需另开 Windows 公网端口，不需要常驻 5901，也不用更新 APK。
 
-1. 通过可信 HTTPS 登录（自签证书先通过独立渠道核对指纹）。独立 5901 使用现有 Web 密码，登录会话仅在内存中，独立于 5900。
-2. Windows Codex++ → 远程控制 → 添加设备，选择 **只能查看**。复制 LAN 或 Tailscale 的完整 HTTPS 链接（含 `pair`、`fp`），5 分钟内提交一次。不要把链接、配对码或令牌发到聊天里。
-3. 仅在叶证书指纹匹配后提交 `POST /api/pair`，再用 `GET /api/me` 核对设备 ID、角色和通道。成功后停在身份页；刷新只列出本地保存的设备。「重新核验」只调用 `/api/me`。普通版无法保证单实例，不开放会话读取或写入。
+1. 为 5900 设置 Web 密码。通过可信 HTTPS 或 Ubuntu 本机回环地址打开「我的电脑 → 添加 Codex++ 普通版电脑」或 `/#/windows-view`。
+2. 在 Windows 远程控制中开启局域网 HTTPS，添加设备。两端选择相同权限。复制完整链接（含 `pair`、`fp`，可从对应二维码提取），5 分钟内提交一次。请勿分享链接或令牌。
+3. 从 Codex 侧栏「全部电脑」筛选主机。Windows 对话按历史记录中的工作目录分组，不等同于完整官方项目列表。点击原对话可阅读、上滑加载历史、订阅更新。Android 按绑定和线程保存有界正文快照，重新打开后用服务器状态覆盖。
+4. `view` 只能看；在 Windows 把已有设备改成「可发消息」后，点击电脑旁的 ↻ 重新核验，便能续聊。`full` 才能处理支持的审批和提问。消息与队列均由 Windows 执行。不要为测试审批而授予不必要的完全控制权限。
+
+**原版限制**：即使读取也可能启动后台 app-server。忙时默认排队（需支持原生队列），手动引导和停止只针对当前任务。Ubuntu 会复查轮次，但原版没有原子目标约束，换轮时仍可能操作下一轮；操作结果未知时只核对，不自动重发。远端文件不会按 Ubuntu 本机路径打开。
 
 普通版绑定独立保存在 `~/.local/share/codex-remote/ordinary-view`。如授权错误或配对结果未知，先在 Windows 撤销相应登记。本地移除不代替 Windows 撤销。两种协议必须显式选择，不自动降级。
 

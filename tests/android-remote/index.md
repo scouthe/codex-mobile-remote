@@ -43,3 +43,11 @@ Use isolated HTTPS, a disposable ordinary test device and a locally trusted cert
 1. At 375×812 light and 768×1024 dark open `/#/windows-view`. Verify only the local list is loaded. Submit an ordinary view link. Only pair and me may reach the peer, in this order; never record secrets.
 2. Refresh. Verify there are no remote calls. Click “重新核验”: only me is sent. Reject a changed role, mismatched ID/channel, invalid certificate and Hub V1 link. Verify no credentials survive failed pairing.
 3. Check the standalone listener rejects V1, has no local Codex RPC and uses its own secure cookie. Remove the test record on Ubuntu and revoke the corresponding device in Windows. Stop the isolated listener after the trial.
+
+## Combined 5900 sidebar (ordinary Codex++ 2.9.19)
+
+Prerequisites: password-protected Hub, paired test Windows device. Ordinary mode may start its own backend. Real writes require explicit approval and a disposable thread; otherwise use the simulated transport.
+
+1. Open 5900 on desktop and Android. Verify the computer filter, Ubuntu projects and Windows directory groups. Select a Windows thread, load older messages, then switch back. Verify that only the selected host's conversation opens, without file, terminal or write actions in view mode.
+2. In a test environment, change the remote role and refresh the host. Verify idle send, busy queue, steer and interrupt route to the original ID. Check a newly selected turn blocks stale actions. Simulate a lost receipt: do not retry. Confirm only full may respond to approvals. Ordinary mode cannot prevent a Desktop race after the last check.
+3. Reopen the same thread in Android. Verify the cached preview is superseded by live text. Remove or revoke the test binding and verify only that device's cache is cleared. Restore roles, revoke disposable test credentials and leave production credentials untouched.
