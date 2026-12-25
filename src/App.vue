@@ -17,7 +17,8 @@ const OrdinaryPair = defineAsyncComponent(() => import('./components/hosts/Ordin
 const identityOnly = !!document.querySelector('meta[name="hub-identity-only"]')
 const DshWorkspace = defineAsyncComponent(() => import('./components/workspace/DshWorkspace.vue'))
 const route = useRoute(), router = useRouter(), ready = ref(false)
-const tool = computed(() => route.name === 'hosts' ? 'hosts' : String(route.name).startsWith('dsh') ? 'dsh' : 'codex')
+const tool = computed(() => route.name === 'hosts' && !String(route.params.hostId || '').startsWith('win-')
+  ? 'hosts' : String(route.name).startsWith('dsh') ? 'dsh' : 'codex')
 const workspace = computed(() => tool.value === 'hosts' ? HubWorkspace : tool.value === 'dsh' ? DshWorkspace : CodexWorkspace)
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 function applyTheme() {
@@ -28,6 +29,6 @@ applyTheme()
 onMounted(async () => { await router.isReady(); ready.value = true; media.addEventListener('change', applyTheme); window.addEventListener('storage', applyTheme) })
 onUnmounted(() => { media.removeEventListener('change', applyTheme); window.removeEventListener('storage', applyTheme) })
 watch(() => route.fullPath, path => {
-  if (ready.value && !identityOnly && route.name !== 'windows-view' && tool.value !== 'hosts') rememberWorkspaceRoute(tool.value, path)
+  if (ready.value && !identityOnly && route.name !== 'windows-view' && route.name !== 'hosts' && tool.value !== 'hosts') rememberWorkspaceRoute(tool.value, path)
 })
 </script>

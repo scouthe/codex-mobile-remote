@@ -23,7 +23,7 @@ export async function ordinaryIdentity(record: RecordHost, send = call, signal?:
 // verification service never mounts a thread manager or opens a stream.
 export class OrdinaryDevices {
   private readonly busy = new Set<string>()
-  private readonly verified = new Map<string, number>()
+  private readonly verified = new Map<string, { at: number, role: Host['role'] }>()
 
   constructor(
     readonly store = new HubStore(join(homedir(), '.local', 'share', 'codex-remote', 'ordinary-view')),
@@ -33,7 +33,8 @@ export class OrdinaryDevices {
 
   list() {
     return this.store.records.map(({ origin, deviceId, name }) => ({
-      origin, deviceId, name, connection: channel(origin), verifiedAt: this.verified.get(deviceId) ?? null,
+      origin, deviceId, name, connection: channel(origin), verifiedAt: this.verified.get(deviceId)?.at ?? null,
+      role: this.verified.get(deviceId)?.role ?? null,
     }))
   }
 
@@ -68,7 +69,7 @@ export class OrdinaryDevices {
       }
       if (this.store.records.some(row => row.deviceId === id)) throw new HubError('IDENTITY_MISMATCH', 403)
       this.store.replace(id, record)
-      this.verified.set(id, Date.now())
+      this.verified.set(id, { at: Date.now(), role: expected })
     } finally {
       this.busy.delete(origin)
     }
@@ -81,8 +82,8 @@ export class OrdinaryDevices {
     this.busy.add(record.origin)
     this.verified.delete(id)
     try {
-      await this.check(record)
-      this.verified.set(id, Date.now())
+      const me = await this.check(record)
+      this.verified.set(id, { at: Date.now(), role: me.role })
     } catch (err) {
       if (err instanceof HubError && ['DEVICE_REVOKED', 'IDENTITY_MISMATCH'].includes(err.code)) this.store.replace(id)
       throw err

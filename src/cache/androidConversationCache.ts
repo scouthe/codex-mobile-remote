@@ -274,7 +274,15 @@ export async function writeAndroidConversationCache(
   })
 }
 
-export async function clearAndroidConversationCache(): Promise<void> {
+export function matchesCacheScope(threadId: string, scope?: readonly [string,string]): boolean {
+  if (!scope) return true
+  try {
+    const parts = JSON.parse(threadId)
+    return Array.isArray(parts) && parts.length === 3 && parts[0] === scope[0] && parts[1] === scope[1]
+  } catch { return false }
+}
+
+export async function clearAndroidConversationCache(scope?: readonly [string,string]): Promise<void> {
   if (!isAndroidWebView()) return
   const database = await openDatabase()
   if (!database) return
@@ -286,7 +294,7 @@ export async function clearAndroidConversationCache(): Promise<void> {
       request.onsuccess = () => {
         const origin = currentOrigin()
         for (const record of (request.result as StoredRecord[])) {
-          if (record.origin === origin) store.delete(record.key)
+          if (record.origin === origin && matchesCacheScope(record.threadId, scope)) store.delete(record.key)
         }
       }
       transaction.oncomplete = () => resolve()

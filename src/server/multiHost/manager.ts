@@ -340,6 +340,11 @@ export class HostManager {
         }
         const { decision } = z.object({ decision: z.enum(['accept', 'decline']) }).parse(answer)
         body = { response: { action: decision, content: decision === 'accept' ? {} : null } }
+      } else if (pending.method === 'item/permissions/requestApproval') {
+        const { decision } = z.object({ decision: z.enum(['accept','decline']) }).parse(answer)
+        const permissions = z.record(z.string(), z.unknown()).safeParse(pending.params.permissions)
+        if (!permissions.success) throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+        body = { response: { permissions: decision === 'accept' ? permissions.data : {}, scope: 'turn' } }
       } else if (['item/commandExecution/requestApproval','item/fileChange/requestApproval'].includes(pending.method)) {
         const { decision } = z.object({ decision: z.enum(['accept','decline']) }).parse(answer)
         if (Array.isArray(pending.params.availableDecisions) && !pending.params.availableDecisions.includes(decision)) {

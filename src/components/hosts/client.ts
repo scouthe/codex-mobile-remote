@@ -28,6 +28,8 @@ export const stateLabels = {
 }
 
 const errors: Record<string, string> = {
+  IDENTITY_MISMATCH: 'Windows 设备身份或网络通道改变，请重新核验。',
+  READ_REJECTED: 'Windows 无法读取该会话或队列，请刷新后再试。',
   PASSWORD_REQUIRED: '请先为 5900 设置 Web 密码，再使用远程电脑。',
   LOGIN_REQUIRED: '请重新登录 Codex Remote。',
   INVALID_PAIR_LINK: '请粘贴完整的 Hub 专用局域网或 Tailscale 配对链接，包含主机 ID、配对码和证书指纹。',
@@ -51,4 +53,8 @@ const errors: Record<string, string> = {
 }
 export function describe(err: unknown) {
   return err instanceof HubFailure && errors[err.message] || '无法连接，请检查网络、Windows 上的 Codex++ 和官方 Desktop。'
+}
+
+export function roleName(role: Host['role']) {
+  return { view: '只读', message: '可发消息', full: '完全控制' }[role]
 }

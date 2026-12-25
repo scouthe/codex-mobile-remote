@@ -2484,3 +2484,31 @@
 .hub-main .agent-composer-area { max-height:64dvh; overflow:auto; }
 .hub-main .agent-composer textarea { min-height:46px; }
 .hub-main .agent-project-path { padding-top:4px; }
+
+.computer-filter { margin:0 8px; padding:0 8px; border:1px solid #e4e4e7; border-radius:10px; }
+.computer-filter .composer-dropdown-trigger { width:100%; justify-content:space-between; min-height:38px; font-size:14px; }
+.windows-tree,.windows-local { color:#3f3f46; font-size:14px; flex:none; }
+.windows-caption,.windows-tree button,.windows-local { display:flex; align-items:center; gap:7px; }
+.windows-tree button,.windows-local { background:transparent; cursor:pointer; border:0; border-radius:8px; color:inherit; padding:8px; text-align:left; }
+.windows-tree button:hover,.windows-tree summary:hover,.windows-local:hover { background:#e8e8ee; }
+.windows-caption .windows-name { flex:1; min-width:0; }
+.windows-tree strong,.windows-tree button span,.windows-tree summary span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.windows-tree .windows-status,.windows-tree small,.windows-empty,.windows-tree .windows-more { font-size:12px; color:#71717a; }
+.windows-tree .windows-more,.windows-empty { padding:8px 12px; }
+.windows-tree details { margin-left:12px; }
+.windows-tree summary { padding:7px; cursor:pointer; border-radius:8px; font-size:13px; }
+.windows-tree summary span { display:inline-block; max-width:80%; vertical-align:middle; }
+.windows-tree summary small { float:right; margin-top:1px; }
+.windows-tree details button { width:100%; padding-left:24px; }
+.windows-tree button[aria-current=true] { background:#dddfe6; }
+.windows-tree button:disabled { opacity:.6; cursor:default; }
+.windows-local { font-weight:600; font-size:14px; }
+:root.dark .windows-tree,:root.dark .windows-local { color:#e4e4e7; }
+:root.dark .windows-tree button:hover,:root.dark .windows-tree summary:hover,:root.dark .windows-local:hover { background:#303036; }
+:root.dark .windows-tree button[aria-current=true] { background:#404047; }
+:root.dark .computer-filter { border-color:#404047; }
+:root.dark .windows-tree .windows-status,:root.dark .windows-empty,:root.dark .windows-tree small,:root.dark .windows-tree .windows-more { color:#b2b2bb; }
+@media (max-width:767px) {
+  .windows-tree details button,.windows-tree summary,.windows-caption button { min-height:40px; }
+  .hub-main .content-header { padding-top:max(12px,env(safe-area-inset-top)); }
+}

@@ -49,7 +49,7 @@
           <div v-for="row in registry.hosts" :key="row.hostId" class="hub-device">
             <button class="hub-card" @click="openHost(row.hostId)">
               <i class="hub-dot" :class="{ online: row.state === 'online' }"></i>
-              <span>{{ row.name }}<small>{{ row.origin }}</small></span>
+              <span>{{ row.name }}<small>{{ row.protocol === 'ordinary' ? '普通版' : 'Hub V1' }} · {{ row.origin }}</small></span>
               <span>{{ stateLabels[row.state] }} ›</span>
             </button>
             <div class="hub-edit">
@@ -65,8 +65,8 @@
             </div>
           </div>
           <form v-if="!locked" class="hub-pair" @submit.prevent="pair">
-            <button class="hub-link" type="button" @click="router.push('/windows-view')">Codex++ 2.9.19 普通版 · 仅核验身份 ›</button>
-            <h3>添加 Windows 电脑</h3>
+            <button class="agent-create" type="button" @click="router.push('/windows-view')">＋ 添加 Codex++ 普通版电脑</button>
+            <h3 style="margin-top:24px">配对 Hub V1 定制版</h3>
             <p>在 Codex++ Hub V1 开启“仅使用官方 Desktop”，生成 Hub 专用配对链接。两台电脑需在同一局域网或 Tailscale 网络。</p>
             <label>电脑名称 <small>可选</small>
               <input v-model="name" placeholder="例如：书房工作站" maxlength="40" autocomplete="off" />
@@ -113,6 +113,7 @@ import IconTablerLayoutSidebar from '../icons/IconTablerLayoutSidebar.vue'
 import HostThread from './HostThread.vue'
 import { useMobile } from '../../composables/useMobile'
 import { workspaceRoute } from '../../composables/workspaceNavigation'
+import { clearAndroidConversationCache } from '../../cache/androidConversationCache'
 import type { Host, Project, Page } from '../../shared/hub'
 import { threadKey } from '../../shared/hubKeys'
 import { describe, hub, scopeOf, stateLabels, type Registry } from './client'
@@ -204,7 +205,11 @@ async function rename(row: Host) {
 }
 async function remove(row: Host) {
   if (!window.confirm(`从本机移除“${row.name}”的配对及操作记录？不会删除 Windows 会话，请另在 Windows 撤销设备。`)) return
-  try { await hub('remove', { hostId: row.hostId }); await refreshRegistry() }
+  try {
+    await hub('remove', { hostId: row.hostId })
+    await clearAndroidConversationCache([row.hostId, row.deviceId])
+    await refreshRegistry()
+  }
   catch (err) { error.value = describe(err) }
 }
 async function acknowledge(id: string) {

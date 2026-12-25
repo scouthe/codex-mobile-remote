@@ -8,6 +8,8 @@
           @scroll="onSidebarScroll"
         >
           <WorkspaceToolPicker v-if="!isSidebarCollapsed" current-tool="codex" />
+          <ComposerDropdown v-if="windowsHosts.length && !isSidebarCollapsed" v-model="hostFilter"
+            class="computer-filter" :options="hostOptions" open-direction="down" />
           <button v-if="!isSidebarCollapsed" class="sidebar-skills-link" type="button"
             @click="router.push({ name: 'hosts' }); isMobile && setSidebarCollapsed(true)">
             <span class="sidebar-skills-link-icon" aria-hidden="true">
@@ -22,7 +24,7 @@
             v-if="!isSidebarCollapsed"
             class="sidebar-thread-controls-host"
             :is-sidebar-collapsed="isSidebarCollapsed"
-            :show-new-thread-button="true"
+            :show-new-thread-button="!isWindowsThread && showLocal"
             @toggle-sidebar="setSidebarCollapsed(!isSidebarCollapsed)"
             @start-new-thread="onStartNewThreadFromToolbar"
           >
@@ -104,11 +106,19 @@
             </span>
           </button>
 
+          <WindowsTree v-for="node in visibleWindows" :key="node.host.hostId" :node="node"
+            :active-id="node.host.hostId === route.params.hostId ? windowsThreadId : ''"
+            :search="sidebarSearchQuery" @connect="catalog.connect(node)" @more="catalog.load(node, true)"
+            @select="openRemote(node.host.hostId, $event)" />
+          <button v-if="windowsHosts.length && showLocal" class="windows-local"
+            :aria-expanded="!localFolded" @click="localFolded = !localFolded">
+            {{ localFolded ? '›' : '⌄' }}　Ubuntu · 本机
+          </button>
           <SidebarThreadTree ref="sidebarThreadTreeRef" :groups="projectGroups" :project-display-name-by-id="projectDisplayNameById"
             :project-git-repo-by-name="projectGitRepoByName"
             :project-cwd-by-name="projectCwdByName"
-            v-if="!isSidebarCollapsed"
-            :selected-thread-id="selectedThreadId" :is-loading="isLoadingThreads"
+            v-if="!isSidebarCollapsed && showLocal && (!windowsHosts.length || !localFolded || !!sidebarSearchQuery)"
+            :selected-thread-id="isWindowsThread ? '' : selectedThreadId" :is-loading="isLoadingThreads"
             :is-thread-list-fully-loaded="isThreadListFullyLoaded"
             :search-query="sidebarSearchQuery"
             :search-matched-thread-ids="serverMatchedThreadIds"
@@ -556,7 +566,34 @@
     </template>
 
     <template #content>
-      <section
+      <section v-if="isWindowsThread" class="agent-workspace hub-main" :style="contentStyle">
+        <ContentHeader :title="winNode?.host.name || 'Windows'">
+          <template #leading>
+            <SidebarThreadControls :is-sidebar-collapsed="isSidebarCollapsed" :show-new-thread-button="false"
+              @toggle-sidebar="setSidebarCollapsed(!isSidebarCollapsed)" />
+          </template>
+          <template #actions>
+            <button v-if="winNode" class="hub-link" :disabled="winNode.busy" @click="catalog.connect(winNode)">
+              {{ roleName(winNode.host.role) }} ↻
+            </button>
+            <button class="hub-link" @click="router.push('/')">本机</button>
+          </template>
+        </ContentHeader>
+        <template v-if="winNode && winNode.host.state === 'online' && !winNode.busy && windowsThreadId">
+          <div v-for="a in pendingWindowsActions" :key="a.id" class="agent-notice">
+            {{ a.operation }} 结果未知，请先在 Windows 核实。
+            <button @click="catalog.acknowledge(a.hostId, a.id)">已核对</button>
+          </div>
+          <HostThread :key="windowsSessionKey" :host="winNode.host" :id="windowsThreadId"
+            @refresh="catalog.load(winNode)" @uncertain="catalog.refresh"
+            @disconnected="catalog.lost(winNode, $event)" />
+        </template>
+        <div v-else class="agent-start">
+          <p>{{ winNode?.error || catalogError || (winNode?.busy ? '连接 Windows…' : '请在侧栏选择这台电脑的对话') }}</p>
+          <button class="agent-create" @click="setSidebarCollapsed(false)">查看电脑与会话</button>
+        </div>
+      </section>
+      <section v-else
         class="content-root"
         :class="{
           'is-virtual-keyboard-open': isTerminalKeyboardLayoutActive,
@@ -1341,6 +1378,11 @@ import { useRoute, useRouter } from 'vue-router'
 import DesktopLayout from './components/layout/DesktopLayout.vue'
 import SidebarThreadTree from './components/sidebar/SidebarThreadTree.vue'
 import ContentHeader from './components/content/ContentHeader.vue'
+import { useWindowsCatalog } from './components/hosts/catalog'
+import { roleName } from './components/hosts/client'
+import { threadKey } from './shared/hubKeys'
+const HostThread = defineAsyncComponent(() => import('./components/hosts/HostThread.vue'))
+const WindowsTree = defineAsyncComponent(() => import('./components/hosts/WindowsTree.vue'))
 import ThreadComposer from './components/content/ThreadComposer.vue'
 import ThreadPendingRequestPanel from './components/content/ThreadPendingRequestPanel.vue'
 import { isBlockingRequest } from './userQuestions'
@@ -1679,6 +1721,20 @@ const {
 
 const route = useRoute()
 const router = useRouter()
+const catalog = useWindowsCatalog()
+const { hosts: windowsHosts, selected: winNode, remote: isWindowsThread, filter: hostFilter, catalogError } = catalog
+const hostOptions = computed(() => [{ value: 'all', label: '全部电脑' }, { value: 'local', label: 'Ubuntu · 本机' },
+  ...windowsHosts.value.map(({ host }) => ({ value: host.hostId, label: host.name }))])
+const visibleWindows = computed(() => windowsHosts.value.filter(n => hostFilter.value === 'all' || hostFilter.value === n.host.hostId))
+const showLocal = computed(() => hostFilter.value === 'all' || hostFilter.value === 'local' || !windowsHosts.value.length)
+const localFolded = ref(false)
+const windowsThreadId = computed(() => isWindowsThread.value ? String(route.params.threadId || '') : '')
+const windowsSessionKey = computed(() => winNode.value && threadKey(winNode.value.host, windowsThreadId.value) + winNode.value.host.instanceEpoch)
+const pendingWindowsActions = computed(() => catalog.unknown.value.filter(a => a.hostId === winNode.value?.host.hostId && a.threadId === windowsThreadId.value))
+function openRemote(hostId: string, threadId: string) {
+  void router.push({ name: 'hosts', params: { hostId, threadId } })
+  if (isMobile.value) setSidebarCollapsed(true)
+}
 const { isMobile } = useMobile()
 const androidBridge = useAndroidBridge()
 const isAndroidApp = computed(() => androidBridge.nativeAvailable.value)
@@ -1969,6 +2025,7 @@ let externalAuthImportAttempted = false
 let existingFolderBrowseRequestId = 0
 
 const routeThreadId = computed(() => {
+  if (route.name !== 'thread') return ''
   const rawThreadId = route.params.threadId
   return typeof rawThreadId === 'string' ? rawThreadId : ''
 })

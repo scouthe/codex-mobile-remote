@@ -1,7 +1,7 @@
 <template>
-  <div class="agent-project-path">{{ view?.title || '远程对话' }} · {{ host.role === 'view' ? '只读' : status }}</div>
+  <div class="agent-project-path">{{ view?.title || '远程对话' }} · {{ status }}{{ host.role === 'view' ? ' · 只读' : '' }}</div>
   <div v-if="error" class="agent-notice" role="alert">{{ error }}</div>
-  <ThreadConversation :messages="messages" :pending-requests="[]" :live-overlay="null" :is-loading="!view"
+  <ThreadConversation :messages="rendered" :pending-requests="[]" :live-overlay="null" :is-loading="!view && !cached.length"
     :active-thread-id="threadKey(host,id)" cwd="" :codex-actions="false" remote-host
     :has-more-persisted-above="more" :is-loading-persisted-above="loading" :load-earlier-messages="loadEarlier" />
   <div class="agent-composer-area">
@@ -15,14 +15,15 @@
       <template v-else-if="canReply">
         <strong>{{ host.name }} · {{ question.method }}</strong>
         <pre>{{ approvalText }}</pre>
-        <button type="button" :disabled="busy" @click="decide('decline')">拒绝</button>
-        <button type="button" :disabled="busy" @click="decide('accept')">同意此请求</button>
+        <button type="button" :disabled="busy || !allows('decline')" @click="decide('decline')">拒绝</button>
+        <button type="button" :disabled="busy || !allows('accept')" @click="decide('accept')">同意此请求</button>
       </template>
       <p v-else>这台电脑有待处理的请求，请在 Windows Desktop 上确认。</p>
     </div>
     <div v-if="host.role !== 'view'" class="agent-composer">
       <textarea v-model="draft" :disabled="!connected || busy" :placeholder="'向 ' + host.name + ' 发送消息…'"
-        aria-label="远程消息" @keydown.ctrl.enter.prevent="send('queue')" />
+        aria-label="远程消息" @keydown.ctrl.enter.prevent="send(defaultIntent)" />
+      <small v-if="host.protocol === 'ordinary' && running">普通版引导和停止作用于 Windows 收到请求时的当前任务。</small>
       <div class="agent-composer-controls">
         <small>{{ host.name }}</small>
         <button v-if="target && host.features?.interrupt" class="hub-link" :disabled="busy || !connected || stopping === target" @click="stop">
@@ -31,7 +32,7 @@
         <button v-if="target && host.features?.messageIntents.steer" class="hub-link"
           :disabled="!draft.trim() || busy || !connected" @click="send('steer')">引导</button>
         <button v-if="host.features?.messageIntents.queue" class="agent-create" :disabled="!draft.trim() || busy || !connected"
-          @click="send('queue')">{{ running ? '排队' : '发送' }}</button>
+          @click="send(defaultIntent)">{{ running ? '排队' : '发送' }}</button>
         <button v-else-if="host.features?.messageIntents.send" class="agent-create"
           :disabled="running || !draft.trim() || busy || !connected" @click="send('send')">仅空闲时发送</button>
         <small v-else>未开放普通发送</small>
@@ -48,6 +49,7 @@ import type { Host, Earlier, ThreadView, RemoteQueue } from '../../shared/hub'
 import { requestKey, threadKey } from '../../shared/hubKeys'
 import type { UiMessage, UiServerRequestReply } from '../../types/codex'
 import { describe, hub, HubFailure, scopeOf } from './client'
+import { isAndroidConversationCacheEnabled, readAndroidConversationCache, writeAndroidConversationCache } from '../../cache/androidConversationCache'
 
 const props = defineProps<{ host: Host; id: string }>()
 const emit = defineEmits<{ refresh: []; disconnected: [error: unknown]; uncertain: [] }>()
@@ -58,12 +60,28 @@ const draft = ref(''), busy = ref(false), error = ref(''), stopping = ref('')
 const connected = ref(false), loading = ref(false)
 const queue = ref<RemoteQueue>([])
 const history = shallowRef<Earlier>()
+const cacheId = threadKey(props.host, props.id)
+const cached = shallowRef<UiMessage[]>([])
+const rendered = computed(() => view.value ? messages.value : cached.value)
+let cacheTimer: number | undefined
+function saveCache() {
+  if (!view.value || !isAndroidConversationCacheEnabled()) return
+  void writeAndroidConversationCache(cacheId, {
+    messages: messages.value, sessionRevision: '', updatedAtIso: new Date().toISOString(),
+    hasMoreOlder: more.value, requiresHydration: true,
+  })
+}
+function scheduleSave() {
+  if (!isAndroidConversationCacheEnabled() || cacheTimer !== undefined) return
+  cacheTimer = window.setTimeout(() => { cacheTimer = undefined; saveCache() }, 1800)
+}
+const defaultIntent = computed(() => props.host.protocol === 'ordinary' && !running.value ? 'send' : 'queue')
 const running = computed(() => view.value?.runtime === 'active' || !!target.value)
 const target = computed(() => {
   const last = view.value?.turns.at(-1)
   return last?.status === 'inProgress' ? last.turnId : undefined
 })
-const status = computed(() => !connected.value ? '正在连接…' : running.value ? '执行中' : '已连接')
+const status = computed(() => !connected.value ? cached.value.length && !view.value ? '本地缓存 · 正在同步' : '正在连接…' : running.value ? '执行中' : '已连接')
 
 const more = computed(() => !!((history.value ?? view.value)?.truncatedTurns || (history.value ?? view.value)?.earlierCursor))
 const messages = computed<UiMessage[]>(() => {
@@ -92,6 +110,7 @@ async function loadEarlier() {
     const rows = older.turns.filter(t => !ids.has(t.turnId))
     history.value = { ...older, turns: [...rows, ...(history.value?.turns || [])],
       ...(rows.length ? {} : { earlierCursor: null, truncatedTurns: 0 }) }
+    scheduleSave()
   } catch (err) { error.value = describe(err) }
   finally { loading.value = false }
 }
@@ -120,8 +139,12 @@ const canReply = computed(() => {
     const schema = r.params.requestedSchema as { properties?: object } | undefined
     return r.params.mode === 'form' && schema?.properties && Object.keys(schema.properties).length === 0
   }
-  return ['item/commandExecution/requestApproval','item/fileChange/requestApproval'].includes(r.method)
+  return ['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval'].includes(r.method)
 })
+function allows(choice: string) {
+  const options = pending.value?.params.availableDecisions
+  return !Array.isArray(options) || options.includes(choice)
+}
 function requestId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
   bytes[6] = (bytes[6] & 15) | 64
@@ -178,10 +201,13 @@ async function loadQueue() {
 function apply(next: ThreadView) {
   if (abort.signal.aborted || next.threadId !== props.id) return
   revision++
+  const initial = !view.value
   const old = target.value
   view.value = next
+  cached.value = []
+  scheduleSave()
   connected.value = true
-  if (old !== target.value) {
+  if (initial || old !== target.value) {
     stopping.value = ''
     void loadQueue()
   }
@@ -196,7 +222,9 @@ async function refresh() {
   }
 }
 onMounted(() => {
-  void loadQueue()
+  void readAndroidConversationCache(cacheId).then(result => {
+    if (!abort.signal.aborted && !view.value && result) cached.value = result.messages
+  })
   if (props.host.features?.stream && typeof EventSource !== 'undefined') {
     const events = new EventSource('/hub-api/events?' + new URLSearchParams(scope))
     source = events
@@ -214,5 +242,10 @@ onMounted(() => {
     void poll()
   }
 })
-onUnmounted(() => { abort.abort(); source?.close(); window.clearTimeout(interval) })
+onUnmounted(() => {
+  abort.abort()
+  source?.close()
+  window.clearTimeout(interval)
+  window.clearTimeout(cacheTimer)
+})
 </script>
