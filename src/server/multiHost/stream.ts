@@ -28,7 +28,7 @@ export async function streamThread(manager: HostManager, scope: Scope, id: strin
       query.set('lastSeq', String(base.seq))
       if (base.prefix) query.set('have', base.prefix)
     } else base = undefined
-    const access = { ...connection.record, instanceEpoch: scope.instanceEpoch }
+    const access = manager.ordinary ? connection.record : { ...connection.record, instanceEpoch: scope.instanceEpoch }
     const ws = openStream(access, remotePath(id) + '/stream?' + query)
     let received = Date.now(), first = true
     let timer: NodeJS.Timeout | undefined

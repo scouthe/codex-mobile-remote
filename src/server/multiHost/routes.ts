@@ -8,15 +8,16 @@ import { streamThread } from './stream.js'
 import { OrdinaryDevices } from './ordinary.js'
 
 const display = z.string().trim().max(40).regex(/^[^\x00-\x1f]*$/)
-const scopeSchema = z.object({ hostId: uuid, deviceId: uuid, instanceEpoch: uuid })
+const hostId = z.union([uuid, z.string().regex(/^win-[a-f0-9-]{36}$/)])
+const scopeSchema = z.object({ hostId, deviceId: uuid, instanceEpoch: uuid })
 const cursor = z.string().max(16384).default('')
 const input = z.discriminatedUnion('op', [
   z.object({ op: z.literal('list') }),
   z.object({ op: z.literal('pair'), link: z.string().max(4096), name: display }),
-  z.object({ op: z.literal('rename'), hostId: uuid, name: display.min(1) }),
-  z.object({ op: z.literal('remove'), hostId: uuid }),
-  z.object({ op: z.literal('connect'), hostId: uuid }),
-  z.object({ op: z.literal('acknowledge'), hostId: uuid, id: uuid }),
+  z.object({ op: z.literal('rename'), hostId, name: display.min(1) }),
+  z.object({ op: z.literal('remove'), hostId }),
+  z.object({ op: z.literal('connect'), hostId }),
+  z.object({ op: z.literal('acknowledge'), hostId, id: uuid }),
   scopeSchema.extend({ op: z.literal('projects') }),
   scopeSchema.extend({ op: z.literal('create'), projectId: z.string().min(1) }),
   scopeSchema.extend({ op: z.literal('listThreads'), cursor }),
@@ -68,7 +69,7 @@ async function body<T>(req: IncomingMessage, schema: z.ZodType<T>): Promise<T> {
 
 const ordinaryInput = z.discriminatedUnion('op', [
   z.object({ op: z.literal('list') }).strict(),
-  z.object({ op: z.literal('pair'), link: z.string().max(4096) }).strict(),
+  z.object({ op: z.literal('pair'), link: z.string().max(4096), role: z.enum(['view','message','full']).optional() }).strict(),
   z.object({ op: z.literal('verify'), deviceId: z.string().uuid() }).strict(),
   z.object({ op: z.literal('remove'), deviceId: z.string().uuid() }).strict(),
 ])
@@ -79,6 +80,7 @@ export function createHubBridge(
 ) {
   let ordinary = options.devices
   let manager: HostManager | undefined
+  let windows: HostManager | undefined
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!auth.hasPassword()) throw new HubError('PASSWORD_REQUIRED', 403)
     const authorized = () => auth.isRequestAuthorized(req)
@@ -86,30 +88,37 @@ export function createHubBridge(
     if (req.headers['sec-fetch-site'] === 'cross-site'
       || (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)) throw new HubError('PERMISSION_DENIED', 403)
     const url = new URL(req.url!, 'http://localhost')
+    ordinary ??= new OrdinaryDevices(undefined, undefined, !!options.ordinaryOnly)
     if (url.pathname === '/hub-api/ordinary' && req.method === 'POST') {
       const data = await body(req, ordinaryInput)
-      ordinary ??= new OrdinaryDevices()
-      if (data.op === 'pair') await ordinary.pair(data.link)
-      if (data.op === 'verify') await ordinary.verify(data.deviceId)
-      if (data.op === 'remove') ordinary.remove(data.deviceId)
+      try {
+        if (data.op === 'pair') await ordinary.pair(data.link, data.role)
+        if (data.op === 'verify') await ordinary.verify(data.deviceId)
+        if (data.op === 'remove') ordinary.remove(data.deviceId)
+      } finally { windows?.syncBindings() }
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
       res.end(JSON.stringify(ordinary.list()))
       return
     }
     if (options.ordinaryOnly) throw new HubError('PERMISSION_DENIED', 403)
     manager ??= new HostManager(store ?? new HubStore())
+    windows ??= new HostManager(ordinary.store, undefined, true)
     if (req.method === 'GET' && url.pathname === '/hub-api/events') {
       const query = Object.fromEntries(url.searchParams)
       const scope = scopeSchema.extend({ threadId }).parse(query)
-      return streamThread(manager, scope, scope.threadId, res, authorized)
+      return streamThread(scope.hostId.startsWith('win-') ? windows : manager, scope, scope.threadId, res, authorized)
     }
     if (req.method !== 'POST' || url.pathname !== '/hub-api/call') throw new HubError('INVALID_REQUEST')
-    const result = await dispatch(manager, await body(req, input), res)
+    const data = await body(req, input)
+    const result = data.op === 'list' ? {
+      hosts: [...windows.list(), ...manager.list()],
+      unknown: [...windows.store.actions, ...manager.store.actions].filter(a => a.status === 'unknown'),
+    } : await dispatch('hostId' in data && data.hostId.startsWith('win-') ? windows : manager, data, res)
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
     res.end(JSON.stringify(result))
   }
   return {
-    dispose: () => manager?.close(),
+    dispose: () => { manager?.close(); windows?.close() },
     middleware(req: IncomingMessage, res: ServerResponse, next: () => void) {
       if (!req.url?.startsWith('/hub-api/')) return next()
       void handle(req, res).catch(err => {

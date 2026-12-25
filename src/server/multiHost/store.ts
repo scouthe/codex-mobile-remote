@@ -57,7 +57,7 @@ export class HubStore {
   replace(hostId: string, next?: RecordHost) {
     const records = this.records.filter(h => h.hostId !== hostId)
     if (next) records.push(next)
-    const actions = this.actions.filter(a => a.hostId !== hostId || a.deviceId === next?.deviceId)
+    const actions = this.actions.filter(a => (a.hostId !== hostId && a.hostId !== 'win-' + hostId) || a.deviceId === next?.deviceId)
     this.save({ records, actions })
   }
 

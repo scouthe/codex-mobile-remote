@@ -113,13 +113,15 @@ const wireError = z.object({
   code: z.string(), outcome: z.enum(['unknown', 'not_dispatched']), clientRequestId: uuid.nullable(),
 })
 
-export async function call(access: Access, path: string, body?: object, signal?: AbortSignal): Promise<unknown> {
+export async function call(access: Access, path: string, body?: object | null, signal?: AbortSignal): Promise<unknown> {
+  // The ordinary interrupt route uses an empty POST, not a JSON payload.
+  const write = body !== undefined
   const payload = body && Buffer.from(JSON.stringify(body))
   if (payload && payload.length > 1 << 20) throw new HubError('INVALID_REQUEST', 413)
-  const unknown = new HubError(payload ? 'RESULT_UNKNOWN' : 'OFFLINE', payload ? 502 : 503)
+  const unknown = new HubError(write ? 'RESULT_UNKNOWN' : 'OFFLINE', write ? 502 : 503)
   return new Promise((resolve, reject) => {
     const req = request(access.origin + path, {
-      agent: pinnedAgent(access), signal, method: payload ? 'POST' : 'GET',
+      agent: pinnedAgent(access), signal, method: write ? 'POST' : 'GET',
       headers: { ...headers(access), ...(payload && {
         'Content-Type': 'application/json', 'Content-Length': payload.length,
       }) },
@@ -151,6 +153,7 @@ export async function call(access: Access, path: string, body?: object, signal?:
           }
           if (status === 403) return reject(new HubError('PERMISSION_DENIED', 403))
           if (status === 400 && path === '/api/pair') return reject(new HubError('PAIR_REJECTED'))
+          if (status === 400 && !write) return reject(new HubError('READ_REJECTED', 400))
           reject(unknown)
         } catch { reject(unknown) }
       })

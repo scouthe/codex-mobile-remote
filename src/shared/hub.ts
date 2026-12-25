@@ -25,6 +25,7 @@ export const capabilities = z.object({
 }).refine(c => c.desktopOnly !== c.sidecarAllowed && (c.desktopOnly && c.desktopConnected) === !!c.instanceEpoch)
 
 export type Host = {
+  protocol?: 'ordinary' | 'v1'
   hostId: string
   deviceId: string
   name: string
@@ -55,6 +56,8 @@ export const pending = z.object({
   id: z.union([z.number().int(), name]), method: name, params: z.record(z.string(), z.unknown()),
 })
 export const meta = z.object({
+  live: z.boolean().optional(), desktopManaged: z.boolean().optional(), headless: z.boolean().optional(),
+  viewerRole: role.optional(),
   threadId, title: z.string().nullish(), runtime: z.string().nullish(), requests: z.array(pending).optional(),
   earlierCursor: z.string().nullish(), truncatedTurns: z.number().int().nonnegative().optional(),
 })

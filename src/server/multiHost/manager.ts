@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { randomUUID } from 'node:crypto'
+import { ordinaryIdentity } from './ordinary.js'
 import {
   capabilities, identity, paired, projects, page, snapshot, earlier, queued,
   threadId, requestKey, type Host, type Action, type Pending,
@@ -10,9 +12,10 @@ export type Connection = { host: Host; record: RecordHost; stop: AbortController
 export type Scope = { hostId: string; deviceId: string; instanceEpoch: string }
 export const remotePath = (id: string) => '/api/threads/' + threadId.parse(id)
 
-function publicHost(record: RecordHost): Host {
+function publicHost(record: RecordHost, ordinary = false): Host {
   const { hostId, deviceId, name, origin } = record
-  return { hostId, deviceId, name, origin, state: record.token ? 'disconnected' : 'revoked', role: 'view', instanceEpoch: null }
+  return { hostId: ordinary ? 'win-' + hostId : hostId, deviceId, name, origin,
+    protocol: ordinary ? 'ordinary' : 'v1', state: record.token ? 'disconnected' : 'revoked', role: 'view', instanceEpoch: null }
 }
 
 export function verifyReceipt(result: unknown, id: string, action: Action) {
@@ -39,20 +42,34 @@ export class HostManager {
   private readonly connecting = new Map<string, Promise<Host>>()
   private readonly pairing = new Set<string>()
   private readonly replying = new Set<string>()
+  private readonly writing = new Set<string>()
   private closed = false
 
-  constructor(readonly store: HubStore, private readonly send = call) {
+  constructor(readonly store: HubStore, private readonly send = call, readonly ordinary = false) {
     for (const record of store.records) this.install(record)
   }
 
   private install(record: RecordHost) {
-    const c = { record, host: publicHost(record), stop: new AbortController() }
-    this.connections.set(record.hostId, c)
+    const c = { record, host: publicHost(record, this.ordinary), stop: new AbortController() }
+    this.connections.set(c.host.hostId, c)
     return c
   }
 
   list() {
     return [...this.connections.values()].map(c => c.host)
+  }
+
+  syncBindings() {
+    for (const c of this.connections.values()) {
+      if (!this.store.records.some(r => r.hostId === c.record.hostId && r.token === c.record.token)) {
+        this.connections.delete(c.host.hostId)
+        this.connecting.delete(c.host.hostId)
+        c.stop.abort()
+      }
+    }
+    for (const record of this.store.records) {
+      if (!this.connections.has(publicHost(record, this.ordinary).hostId)) this.install(record)
+    }
   }
 
   private get(id: string) {
@@ -63,6 +80,20 @@ export class HostManager {
 
   private async handshake(record: RecordHost, signal?: AbortSignal): Promise<Host> {
     if (!record.token) throw new HubError('DEVICE_REVOKED', 401)
+    if (this.ordinary) {
+      const me = await ordinaryIdentity(record, this.send, signal)
+      const base = publicHost(record, true)
+      const prior = this.connections.get(base.hostId)?.host
+      const writable = me.role !== 'view'
+      // This generation only fences Ubuntu callbacks. It is never sent to Codex++.
+      const instanceEpoch = prior?.role === me.role && prior.instanceEpoch || randomUUID()
+      return { ...base, state: 'online', role: me.role, instanceEpoch, features: {
+        threads: true, stream: true, projects: false, fork: false, queue: writable,
+        terminal: false, computerUse: null, browserUse: null, interrupt: writable,
+        approval: me.role === 'full', userInput: me.role === 'full',
+        messageIntents: { send: writable, queue: writable, steer: writable },
+      } }
+    }
     const me = identity.safeParse(await this.send(record, '/api/me', undefined, signal))
     if (!me.success || me.data.id !== record.deviceId || me.data.hub.hostId !== record.hostId) {
       throw new HubError('BINDING_MISMATCH', 403)
@@ -77,6 +108,7 @@ export class HostManager {
   }
 
   async pair(link: string, name: string) {
+    if (this.ordinary) throw new HubError('INVALID_PAIR_LINK')
     const { hostId, origin, code, fingerprint } = parsePairLink(link)
     if (this.pairing.has(hostId) || this.connections.get(hostId)?.record.token
       || this.store.records.some(r => r.token && r.origin === origin)) throw new HubError('ALREADY_PAIRED', 409)
@@ -98,14 +130,14 @@ export class HostManager {
 
   rename(id: string, name: string) {
     const c = this.get(id)
-    this.store.replace(id, { ...c.record, name })
+    this.store.replace(c.record.hostId, { ...c.record, name })
     c.record.name = c.host.name = name
     return c.host
   }
 
   remove(id: string) {
     const c = this.get(id)
-    this.store.replace(id)
+    this.store.replace(c.record.hostId)
     this.connections.delete(id)
     this.connecting.delete(id)
     c.stop.abort()
@@ -117,10 +149,10 @@ export class HostManager {
   }
 
   invalidate(c: Connection, code: string) {
-    if (this.connections.get(c.record.hostId) !== c || this.closed || c.host.state === 'revoked') return
-    c.host = { ...publicHost(c.record), state: code === 'DEVICE_REVOKED' ? 'revoked'
+    if (this.connections.get(c.host.hostId) !== c || this.closed || c.host.state === 'revoked') return
+    c.host = { ...publicHost(c.record, this.ordinary), state: code === 'DEVICE_REVOKED' ? 'revoked'
       : code === 'DESKTOP_ONLY_REQUIRED' ? 'suspended'
-      : ['BINDING_MISMATCH', 'CERTIFICATE_MISMATCH', 'PROTOCOL_MISMATCH', 'UNTRUSTED_ENDPOINT'].includes(code)
+      : ['IDENTITY_MISMATCH', 'BINDING_MISMATCH', 'CERTIFICATE_MISMATCH', 'PROTOCOL_MISMATCH', 'UNTRUSTED_ENDPOINT'].includes(code)
         ? 'untrusted' : 'offline' }
     c.stop.abort()
     if (code === 'DEVICE_REVOKED') {
@@ -162,7 +194,7 @@ export class HostManager {
     return c
   }
 
-  private async dispatch(scope: Scope, path: string, body?: object, cancelled?: AbortSignal) {
+  private async dispatch(scope: Scope, path: string, body?: object | null, cancelled?: AbortSignal) {
     const c = this.current(scope)
     const poll = cancelled && new AbortController()
     const abort = () => poll?.abort()
@@ -172,8 +204,9 @@ export class HostManager {
     }
     try {
       if (cancelled?.aborted) throw new HubError('CANCELLED', 409)
-      const result = await this.send({ ...c.record, instanceEpoch: scope.instanceEpoch }, path, body, poll?.signal ?? c.stop.signal)
-      if (c.stop.signal.aborted) throw new HubError(body ? 'RESULT_UNKNOWN' : 'DESKTOP_DISCONNECTED', 409)
+      const access = this.ordinary ? c.record : { ...c.record, instanceEpoch: scope.instanceEpoch }
+      const result = await this.send(access, path, body, poll?.signal ?? c.stop.signal)
+      if (c.stop.signal.aborted) throw new HubError(body !== undefined ? 'RESULT_UNKNOWN' : 'DESKTOP_DISCONNECTED', 409)
       return result
     } catch (err) {
       if (err instanceof HubError && ['DEVICE_REVOKED','DESKTOP_DISCONNECTED','DESKTOP_ONLY_REQUIRED',
@@ -195,7 +228,7 @@ export class HostManager {
   }
 
   async listThreads(scope: Scope, cursor: string) {
-    return page.parse(await this.dispatch(scope, '/api/threads?cursor=' + encodeURIComponent(cursor)))
+    return page.parse(await this.dispatch(scope, '/api/threads' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '')))
   }
 
   async changes(scope: Scope, since: string, cancelled: AbortSignal) {
@@ -233,13 +266,17 @@ export class HostManager {
     const isMessage = 'intent' in action
     if (!(isMessage ? f.messageIntents[action.intent] : f.interrupt)) throw new HubError('UNSUPPORTED_CAPABILITY', 501)
     const path = '/api/hub/v1/threads/' + threadId.parse(id) + (isMessage ? '/messages' : '/interrupt')
+    const key = JSON.stringify([scope.hostId, id])
+    if (this.ordinary && this.writing.has(key)) throw new HubError('REQUEST_IN_PROGRESS', 409)
     const track: Tracked = {
       id: action.clientRequestId, hostId: scope.hostId, deviceId: scope.deviceId, threadId: id,
       operation: isMessage ? action.intent : 'interrupt', at: Date.now(), status: 'pending',
     }
     this.store.begin(track)
+    if (this.ordinary) this.writing.add(key)
     try {
-      const receipt = verifyReceipt(await this.dispatch(scope, path, action), id, action)
+      const receipt = this.ordinary ? await this.writeOrdinary(scope, id, action)
+        : verifyReceipt(await this.dispatch(scope, path, action), id, action)
       this.store.finish(track, 'confirmed')
       return receipt
     } catch (err) {
@@ -247,7 +284,37 @@ export class HostManager {
       this.store.finish(track, unknown ? 'unknown' : 'rejected')
       if (unknown) throw new HubError('RESULT_UNKNOWN', 502)
       throw err
+    } finally { this.writing.delete(key) }
+  }
+
+  private async writeOrdinary(scope: Scope, id: string, action: Action) {
+    await this.connect(scope.hostId)
+    this.current(scope, 'message')
+    const path = remotePath(id)
+    const v = await this.view(scope, id)
+    const last = v.turns.at(-1)
+    const active = last?.status === 'inProgress' ? last.turnId : undefined
+    const busy = v.runtime === 'active' || !!active
+    if ('expectedTurnId' in action && active !== action.expectedTurnId) throw new HubError('TURN_MISMATCH', 409)
+    if ('intent' in action && action.intent === 'send' && busy) throw new HubError('THREAD_BUSY', 409)
+    this.current(scope, 'message')
+    const ref = { threadId: id, clientRequestId: action.clientRequestId }
+    // Legacy endpoints are current-turn actions, not atomic V1 operations.
+    // Never retry or turn a failed queue request into a second /messages call.
+    if (!('intent' in action)) {
+      await this.dispatch(scope, path + '/interrupt', null)
+      return { ...ref, disposition: 'interrupt_requested' }
     }
+    if (action.intent === 'queue') {
+      await this.dispatch(scope, path + '/queue', { action: 'add', text: action.text })
+      return { ...ref, disposition: 'queue_accepted' }
+    }
+    const response = await this.dispatch(scope, path + '/messages', { text: action.text })
+    const receipt = z.object({ kind: z.enum(['start','steer']) }).safeParse(response)
+    if (!receipt.success || receipt.data.kind !== (action.intent === 'steer' ? 'steer' : 'start')) {
+      throw new HubError('RESULT_UNKNOWN', 502)
+    }
+    return { ...ref, disposition: action.intent === 'steer' ? 'steered' : 'started' }
   }
 
   async reply(scope: Scope, id: string, key: string, answer: unknown) {
@@ -255,6 +322,7 @@ export class HostManager {
     if (this.replying.has(key)) throw new HubError('REQUEST_IN_PROGRESS', 409)
     this.replying.add(key)
     try {
+      if (this.ordinary) await this.connect(scope.hostId)
       const view = await this.view(scope, id)
       const pending = view.requests?.find(row => requestKey(host, id, row) === key)
       if (!pending || pending.params.threadId !== id) throw new HubError('STALE_APPROVAL', 409)
