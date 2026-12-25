@@ -3,6 +3,7 @@ import { connect } from 'node:tls'
 import { lookup } from 'node:dns'
 import { isIPv4 } from 'node:net'
 import { WebSocket } from 'ws'
+import { z } from 'zod'
 import { uuid } from '../../shared/hub.js'
 
 export class HubError extends Error {
@@ -55,7 +56,7 @@ export function pinnedAgent(endpoint: Endpoint): Agent {
     socket.setTimeout(8000, () => socket.destroy(new HubError('OFFLINE', 503)))
     socket.once('secureConnect', () => {
       socket.setTimeout(0)
-      const hash = socket.getPeerCertificate().fingerprint256?.replaceAll(':', '').toLowerCase()
+      const hash = socket.getPeerCertificate().fingerprint256?.replace(/:/g, '').toLowerCase()
       if (!hash || hash !== endpoint.fingerprint) {
         socket.destroy(new HubError('CERTIFICATE_MISMATCH', 403))
         return
@@ -82,6 +83,17 @@ export function openStream(access: Access, path: string) {
   })
 }
 
+const errorStatus = new Map<string, number>([
+  ['DESKTOP_OFFLINE', 503], ['DESKTOP_DISCONNECTED', 409], ['DESKTOP_ONLY_REQUIRED', 403],
+  ['PERMISSION_DENIED', 403], ['DEVICE_REVOKED', 401], ['THREAD_BUSY', 409], ['THREAD_NOT_FOUND', 404],
+  ['UNSUPPORTED_CAPABILITY', 501], ['PROTOCOL_MISMATCH', 400], ['RESULT_UNKNOWN', 502],
+  ['INVALID_REQUEST', 400], ['THREAD_NOT_RUNNING', 409], ['TURN_MISMATCH', 409],
+  ['IDEMPOTENCY_CONFLICT', 409], ['REQUEST_IN_PROGRESS', 409],
+])
+const wireError = z.object({
+  code: z.string(), outcome: z.enum(['unknown', 'not_dispatched']), clientRequestId: uuid.nullable(),
+})
+
 export async function call(access: Access, path: string, body?: object, signal?: AbortSignal): Promise<unknown> {
   const payload = body && Buffer.from(JSON.stringify(body))
   if (payload && payload.length > 1 << 20) throw new HubError('INVALID_REQUEST', 413)
@@ -107,7 +119,15 @@ export async function call(access: Access, path: string, body?: object, signal?:
           if (status === 200 && json?.ok === true) return resolve(json.data)
           const code = json?.error?.code ?? json?.code
           if (status === 401) return reject(new HubError('DEVICE_REVOKED', 401))
-          if (status >= 400 && typeof code === 'string' && /^[A-Z_]{2,48}$/.test(code)) {
+          if (payload && path.startsWith('/api/hub/v1/')) {
+            const error = wireError.safeParse(json?.error)
+            if (json?.ok !== false || !error.success || errorStatus.get(code) !== status
+              || (error.data.clientRequestId !== null && error.data.clientRequestId !== (body as {clientRequestId: string}).clientRequestId)
+              || (error.data.outcome === 'unknown') !== ['RESULT_UNKNOWN','REQUEST_IN_PROGRESS'].includes(code)) {
+              return reject(unknown)
+            }
+          }
+          if (typeof code === 'string' && errorStatus.get(code) === status) {
             return reject(new HubError(code, status))
           }
           if (status === 403) return reject(new HubError('PERMISSION_DENIED', 403))

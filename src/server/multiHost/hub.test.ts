@@ -2,6 +2,8 @@ import { afterEach, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { X509Certificate } from 'node:crypto'
 import { createServer } from 'node:https'
+import { createServer as createHttpServer } from 'node:http'
+import { createHubBridge } from './routes.js'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -36,11 +38,16 @@ it('rejects ambiguous pairing links, ordinary devices and internet endpoints', (
   expect(() => parsePairLink(link + '&fp=bad')).toThrow()
 })
 
-it('pins the certificate before sending HTTP or WebSocket headers', async () => {
+function testCertificate() {
   const pem = execFileSync('openssl', ['req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256',
     '-nodes','-keyout','-','-subj','/CN=localhost','-days','1'], { stdio: ['ignore','pipe','ignore'] })
   const cert = pem.toString().slice(pem.indexOf('-----BEGIN CERTIFICATE-----'))
-  const fingerprint = new X509Certificate(cert).fingerprint256.replaceAll(':','').toLowerCase()
+  const fingerprint = new X509Certificate(cert).fingerprint256.replace(/:/g,'').toLowerCase()
+  return { pem, cert, fingerprint }
+}
+
+it('pins the certificate before sending HTTP or WebSocket headers', async () => {
+  const { pem, cert, fingerprint } = testCertificate()
   const seen: string[] = []
   const server = createServer({ cert, key: pem }, (req, res) => {
     seen.push(req.headers.authorization || '')
@@ -124,4 +131,108 @@ it('persists only verified devices, fences old epochs and never resends an uncer
   await expect(m.write(scope, id, stop)).rejects.toThrow('DESKTOP_DISCONNECTED')
   expect(writes).toEqual(['/api/hub/v1/threads/' + id + '/messages', '/api/hub/v1/threads/' + id + '/interrupt'])
   expect(new HubStore(temps[0]).actions.map(a => a.status)).toEqual(['unknown','confirmed'])
+})
+
+it('reconnects a saved device and delivers only validated responses through the actual HTTP/SSE bridge', async () => {
+  const { pem, cert, fingerprint } = testCertificate()
+  const received: string[] = []
+  const auth = { hasPassword: () => true, isRequestAuthorized: () => true }
+  const remote = createServer({ cert, key: pem }, (req,res) => {
+    const path = req.url!
+    if (req.headers.authorization !== 'Bearer private-fixture') return res.writeHead(401).end()
+    if (path.startsWith('/api/hub/v1/threads/') && req.headers['x-hub-instance-epoch'] !== instanceEpoch) {
+      return res.writeHead(409).end()
+    }
+    received.push(path)
+    if (path === '/api/me') res.end(JSON.stringify(f.me_message))
+    else if (path === '/api/hub/v1/capabilities') res.end(JSON.stringify(f.ready))
+    else if (path.endsWith('/interrupt')) res.end(JSON.stringify(f.interruptAccepted))
+    else res.writeHead(404).end()
+  })
+  const wss = new WebSocketServer({ server: remote })
+  let handshake: unknown
+  const acks: number[] = []
+  wss.on('connection',(ws, req) => {
+    handshake = [req.headers.authorization, req.headers['x-hub-instance-epoch'], req.url]
+    ws.on('message', data => {
+      const { ack } = JSON.parse(data.toString())
+      acks.push(ack)
+      if (ack === 1) ws.send(JSON.stringify(f.delta2))
+    })
+    ws.send(JSON.stringify(f.view1))
+  })
+  remote.listen(0, '127.0.0.1')
+  await once(remote, 'listening')
+  const address = remote.address()
+  if (!address || typeof address === 'string') throw Error()
+  const db = storage()
+  db.replace(hostId, { hostId, deviceId, name: 'Test', token: 'private-fixture', fingerprint, origin: 'https://127.0.0.1:' + address.port })
+  const hub = createHubBridge(auth, db)
+  const server = createHttpServer((req,res) => hub.middleware(req,res,()=>res.writeHead(404).end()))
+  server.listen(0, '127.0.0.1')
+  await once(server,'listening')
+  const local = server.address()
+  if (!local || typeof local === 'string') throw Error()
+  const url = 'http://127.0.0.1:' + local.port + '/hub-api/'
+  const post = (op: string, fields = {}) => fetch(url + 'call', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, hostId, ...fields }),
+  })
+  try {
+    auth.hasPassword = () => false
+    expect((await post('list')).status).toBe(403)
+    auth.hasPassword = () => true
+    auth.isRequestAuthorized = () => false
+    expect((await post('connect')).status).toBe(401)
+    expect(received).toEqual([])
+    auth.isRequestAuthorized = () => true
+    const host = await (await post('connect')).json()
+    expect(host.state).toBe('online')
+    expect(JSON.stringify(host)).not.toContain('private-fixture')
+    const events = await fetch(url+'events?'+new URLSearchParams({ ...scope, threadId:id }))
+    const reader = events.body!.getReader()
+    const { value } = await reader.read()
+    expect(new TextDecoder().decode(value)).toContain('已完成。')
+    expect(acks).toEqual([1,2])
+    expect(handshake).toEqual(['Bearer private-fixture', instanceEpoch, '/api/threads/'+id+'/stream?sync=1&resume=1'])
+    await reader.cancel()
+    const result = await post('interrupt', { ...scope, threadId: id, action: f.interrupt })
+    expect(await result.json()).toEqual(f.interruptAccepted.data)
+  } finally {
+    hub.dispose()
+    for (const ws of wss.clients) ws.terminate()
+    wss.close()
+    remote.close()
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
+it('checks pending approvals against the exact authenticated device, epoch, request type and current role', async () => {
+  let role = 'full'
+  let revoked = false
+  const calls: string[] = []
+  const m = new HostManager(storage(), async (_access, path) => {
+    if (revoked) throw new HubError('DEVICE_REVOKED', 401)
+    if (path === '/api/pair') return f.paired.data
+    if (path === '/api/me') return { ...f.me_message.data, role }
+    if (path.endsWith('/capabilities')) return f.ready.data
+    if (path.includes('/requests/')) { calls.push(path); return {} }
+    return f.typedIds.view
+  })
+  const h = await m.pair(link, '')
+  const [numeric, string] = snapshot.parse(f.typedIds.view).requests!.map(r => requestKey(h,id,r))
+  const decline = { decision: 'decline' }
+  await expect(m.reply(scope,id,string,decline)).rejects.toThrow('UNSUPPORTED_CAPABILITY')
+  await expect(m.reply({ ...scope, deviceId: instanceEpoch },id,numeric,decline)).rejects.toThrow('DESKTOP_DISCONNECTED')
+  await expect(m.reply(scope,id,numeric,decline)).resolves.toEqual({ accepted: true })
+  const before = m.current(scope)
+  role = 'view'
+  await m.connect(hostId)
+  expect(before.stop.signal.aborted).toBe(true)
+  await expect(m.reply(scope,id,numeric,decline)).rejects.toThrow('PERMISSION_DENIED')
+  expect(calls).toEqual(['/api/threads/' + id + '/requests/3'])
+  revoked = true
+  await expect(m.connect(hostId)).rejects.toThrow('DEVICE_REVOKED')
+  expect(m.store.records[0].token).toBe('')
+  expect(m.list()[0].state).toBe('revoked')
 })

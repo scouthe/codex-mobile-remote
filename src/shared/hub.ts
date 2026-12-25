@@ -72,9 +72,4 @@ export const interrupt = z.object({ clientRequestId: uuid, expectedTurnId: name 
 export type Action = z.infer<typeof message> | z.infer<typeof interrupt>
 export const queued = z.object({ items: z.array(z.object({ id: name, text: z.string(), editable: z.boolean().optional() })) })
 export type RemoteQueue = z.infer<typeof queued>['items']
-export function threadKey(host: Pick<Host, 'hostId' | 'deviceId'>, id: string) {
-  return JSON.stringify([host.hostId, host.deviceId, id])
-}
-export function requestKey(host: Host, id: string, request: Pending) {
-  return JSON.stringify([host.hostId, host.deviceId, host.instanceEpoch, id, typeof request.id, request.id])
-}
+export { requestKey, threadKey } from './hubKeys.js'

@@ -28,7 +28,7 @@ const input = z.discriminatedUnion('op', [
   scopeSchema.extend({ op: z.literal('reply'), threadId, key: z.string().min(1), answer: z.unknown() }),
 ])
 
-async function dispatch(manager: HostManager, data: z.infer<typeof input>) {
+async function dispatch(manager: HostManager, data: z.infer<typeof input>, res: ServerResponse) {
   switch (data.op) {
     case 'list': return { hosts: manager.list(), unknown: manager.store.actions.filter(a => a.status === 'unknown') }
     case 'pair': return manager.pair(data.link, data.name)
@@ -39,7 +39,11 @@ async function dispatch(manager: HostManager, data: z.infer<typeof input>) {
     case 'projects': return manager.projects(data)
     case 'create': return manager.create(data, data.projectId)
     case 'listThreads': return manager.listThreads(data, data.cursor)
-    case 'changes': return manager.changes(data, data.since)
+    case 'changes': {
+      const poll = new AbortController()
+      res.once('close', () => poll.abort())
+      return manager.changes(data, data.since, poll.signal)
+    }
     case 'view': return manager.view(data, data.threadId)
     case 'history': return manager.history(data, data.threadId, data.before, data.cursor)
     case 'queue': return manager.queue(data, data.threadId)
@@ -77,7 +81,7 @@ export function createHubBridge(auth: { hasPassword(): boolean; isRequestAuthori
       return streamThread(manager, scope, scope.threadId, res, authorized)
     }
     if (req.method !== 'POST' || url.pathname !== '/hub-api/call') throw new HubError('INVALID_REQUEST')
-    const result = await dispatch(manager, await body(req))
+    const result = await dispatch(manager, await body(req), res)
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
     res.end(JSON.stringify(result))
   }

@@ -78,7 +78,8 @@ export class HostManager {
 
   async pair(link: string, name: string) {
     const { hostId, origin, code, fingerprint } = parsePairLink(link)
-    if (this.pairing.has(hostId) || this.connections.get(hostId)?.record.token) throw new HubError('ALREADY_PAIRED', 409)
+    if (this.pairing.has(hostId) || this.connections.get(hostId)?.record.token
+      || this.store.records.some(r => r.token && r.origin === origin)) throw new HubError('ALREADY_PAIRED', 409)
     this.pairing.add(hostId)
     try {
       const p = paired.safeParse(await this.send({ origin, fingerprint }, '/api/pair', {
@@ -116,7 +117,7 @@ export class HostManager {
   }
 
   invalidate(c: Connection, code: string) {
-    if (this.connections.get(c.record.hostId) !== c || this.closed) return
+    if (this.connections.get(c.record.hostId) !== c || this.closed || c.host.state === 'revoked') return
     c.host = { ...publicHost(c.record), state: code === 'DEVICE_REVOKED' ? 'revoked'
       : code === 'DESKTOP_ONLY_REQUIRED' ? 'suspended'
       : ['BINDING_MISMATCH', 'CERTIFICATE_MISMATCH', 'PROTOCOL_MISMATCH', 'UNTRUSTED_ENDPOINT'].includes(code)
@@ -132,7 +133,9 @@ export class HostManager {
     const pending = this.connecting.get(id)
     if (pending) return pending
     const c = this.get(id)
+    const wasDisconnected = c.stop.signal.aborted
     const check = this.handshake(c.record).then(host => {
+      if (!wasDisconnected && c.stop.signal.aborted) throw new HubError('DESKTOP_DISCONNECTED', 409)
       if (this.closed || this.connections.get(id) !== c || !c.record.token) throw new HubError('HOST_CHANGED', 409)
       if (c.stop.signal.aborted || c.host.instanceEpoch !== host.instanceEpoch || c.host.role !== host.role) {
         const next = this.install(c.record)
@@ -141,7 +144,7 @@ export class HostManager {
       } else c.host = host
       return host
     }).catch(err => {
-      this.invalidate(c, err instanceof HubError ? err.code : 'OFFLINE')
+      if (wasDisconnected || !c.stop.signal.aborted) this.invalidate(c, err instanceof HubError ? err.code : 'OFFLINE')
       throw err
     }).finally(() => {
       if (this.connecting.get(id) === check) this.connecting.delete(id)
@@ -159,10 +162,17 @@ export class HostManager {
     return c
   }
 
-  private async dispatch(scope: Scope, path: string, body?: object) {
+  private async dispatch(scope: Scope, path: string, body?: object, cancelled?: AbortSignal) {
     const c = this.current(scope)
+    const poll = cancelled && new AbortController()
+    const abort = () => poll?.abort()
+    if (poll) {
+      cancelled?.addEventListener('abort', abort, { once: true })
+      c.stop.signal.addEventListener('abort', abort, { once: true })
+    }
     try {
-      const result = await this.send({ ...c.record, instanceEpoch: scope.instanceEpoch }, path, body, c.stop.signal)
+      if (cancelled?.aborted) throw new HubError('CANCELLED', 409)
+      const result = await this.send({ ...c.record, instanceEpoch: scope.instanceEpoch }, path, body, poll?.signal ?? c.stop.signal)
       if (c.stop.signal.aborted) throw new HubError(body ? 'RESULT_UNKNOWN' : 'DESKTOP_DISCONNECTED', 409)
       return result
     } catch (err) {
@@ -171,6 +181,9 @@ export class HostManager {
         this.invalidate(c, err.code)
       }
       throw err
+    } finally {
+      cancelled?.removeEventListener('abort', abort)
+      c.stop.signal.removeEventListener('abort', abort)
     }
   }
 
@@ -185,9 +198,9 @@ export class HostManager {
     return page.parse(await this.dispatch(scope, '/api/threads?cursor=' + encodeURIComponent(cursor)))
   }
 
-  async changes(scope: Scope, since: string) {
+  async changes(scope: Scope, since: string, cancelled: AbortSignal) {
     return z.object({ changed: z.boolean(), cursor: z.string().min(1) }).parse(
-      await this.dispatch(scope, '/api/changes?idle=1' + (since ? '&since=' + encodeURIComponent(since) : '')))
+      await this.dispatch(scope, '/api/changes?idle=1' + (since ? '&since=' + encodeURIComponent(since) : ''), undefined, cancelled))
   }
 
   async view(scope: Scope, id: string) {
