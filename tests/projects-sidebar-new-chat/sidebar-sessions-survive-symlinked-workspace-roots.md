@@ -33,3 +33,16 @@ Workspace roots and thread-list cwd values are canonicalized through local `real
 - None.
 
 ---
+
+### Sidebar recovery excludes internal Guardian reviews
+
+- Setup: use a disposable Codex home containing a user chat named `Guardian review`,
+  an unsent Fork, and internal approvals marked either `thread_source=guardian_review`
+  or `source={"subagent":{"other":"guardian"}}`. Do not change a real session database.
+- Open the project, refresh twice and search for the same title. Compare the initial
+  `thread/list` response with the official app-server list by ID, not by title.
+- Expect the user chat and Fork once each, no internal approval IDs, and unchanged
+  paging cursors. Run `pnpm exec vitest run src/server/codexAppServerBridge.archive.test.ts`
+  to also check that approvals do not consume any of the 200 recovery slots.
+- Cleanup: close the test client and discard the disposable fixture. No real
+  approval thread needs to be deleted, archived, or renamed.

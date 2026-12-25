@@ -1998,17 +1998,24 @@ function listImportedThreadsFromStateDb(): Array<Record<string, unknown>> {
     substr(coalesce(title, ''), 1, 300) AS title, cli_version,
     substr(coalesce(first_user_message, ''), 1, 300) AS first_user_message,
     archived, has_user_event, thread_source`
+  // Keep internal approvals out of both recovery windows before LIMIT. Legacy
+  // databases only identify Guardian in source; ordinary sources are plain text.
+  const visibleSession = `archived = 0 AND replace(rollout_path, '\\', '/') LIKE '%/sessions/%'
+    AND thread_source IS NOT 'guardian_review'
+    AND CASE WHEN json_valid(source) THEN
+      coalesce(json_extract(source, '$.subagent.other'), json_extract(source, '$.subAgent.other'))
+    END IS NOT 'guardian'`
   const sql = `
 SELECT * FROM (
   SELECT ${columns} FROM threads
-  WHERE archived = 0 AND replace(rollout_path, '\\', '/') LIKE '%/sessions/%'
+  WHERE ${visibleSession}
     AND (first_user_message != '' OR title != '')
   ORDER BY updated_at DESC LIMIT 200
 )
 UNION ALL
 SELECT * FROM (
   SELECT ${columns} FROM threads
-  WHERE archived = 0 AND replace(rollout_path, '\\', '/') LIKE '%/sessions/%'
+  WHERE ${visibleSession}
     AND has_user_event = 0 AND thread_source = 'user'
     AND (first_user_message IS NULL OR first_user_message = '')
     AND (title IS NULL OR title = '')
