@@ -65,6 +65,7 @@
             </div>
           </div>
           <form v-if="!locked" class="hub-pair" @submit.prevent="pair">
+            <button class="hub-link" type="button" @click="router.push('/windows-view')">Codex++ 2.9.19 普通版 · 仅核验身份 ›</button>
             <h3>添加 Windows 电脑</h3>
             <p>在 Codex++ Hub V1 开启“仅使用官方 Desktop”，生成 Hub 专用配对链接。两台电脑需在同一局域网或 Tailscale 网络。</p>
             <label>电脑名称 <small>可选</small>

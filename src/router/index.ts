@@ -7,6 +7,7 @@ const EmptyRouteView = {
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
+    { path: '/windows-view', name: 'windows-view', component: EmptyRouteView },
     { path: '/hosts/:hostId?/:threadId?', name: 'hosts', component: EmptyRouteView },
     { path: '/dsh', name: 'dsh-home', component: EmptyRouteView },
     { path: '/dsh/session/:sessionId', redirect: '/dsh' },

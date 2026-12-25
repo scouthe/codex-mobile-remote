@@ -11,7 +11,7 @@ installFeedbackDiagnostics()
 
 createApp(App).use(router).mount('#app')
 
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+if ('serviceWorker' in navigator && import.meta.env.PROD && !document.querySelector('meta[name="hub-identity-only"]')) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch((error) => {
       console.error(t('Service worker registration failed.'), error)

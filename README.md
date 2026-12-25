@@ -3,6 +3,16 @@
 通过网页或 Android App，远程使用 Linux 主机上的 Codex 和 DeepSeek Harness（DSH）。
 Codex 继续与连接同一官方 app-server 的 Codex Desktop 同步；DSH 直接使用本机已有的原生网页及其模型、插件和历史。
 
+## 我的电脑：Codex++ 2.9.19 普通版（仅核验身份）
+
+保留 Windows 安装版时，选择「我的电脑 → 普通版」，或访问 `/#/windows-view`。独立测试监听器 `src/cli/identityServer.ts` 直接显示此页面，不启动本机 Codex、V1 工作区或会话订阅。
+
+1. 通过可信 HTTPS 登录（自签证书先通过独立渠道核对指纹）。独立 5901 使用现有 Web 密码，登录会话仅在内存中，独立于 5900。
+2. Windows Codex++ → 远程控制 → 添加设备，选择 **只能查看**。复制 LAN 或 Tailscale 的完整 HTTPS 链接（含 `pair`、`fp`），5 分钟内提交一次。不要把链接、配对码或令牌发到聊天里。
+3. 仅在叶证书指纹匹配后提交 `POST /api/pair`，再用 `GET /api/me` 核对设备 ID、角色和通道。成功后停在身份页；刷新只列出本地保存的设备。「重新核验」只调用 `/api/me`。普通版无法保证单实例，不开放会话读取或写入。
+
+普通版绑定独立保存在 `~/.local/share/codex-remote/ordinary-view`。如授权错误或配对结果未知，先在 Windows 撤销相应登记。本地移除不代替 Windows 撤销。两种协议必须显式选择，不自动降级。
+
 ## 我的电脑：Windows Hub V1（开发分支）
 
 使用同一个 5900 入口，在本机 Ubuntu 和已配对的 Windows 电脑之间切换。打开侧栏 → **我的电脑**，或访问 `/#/hosts`。Android 使用同一网页，不需要换 APK。

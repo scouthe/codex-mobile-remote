@@ -35,3 +35,11 @@ Prerequisites: an isolated password-protected Ubuntu Hub, two V1 test devices wi
 3. Open a test project and create an empty thread. Send text in idle and busy states. Verify the Windows queue alone receives the busy action. Explicitly steer/stop turn A, then race the request with turn B. B must remain unchanged. Stop acceptance must not report task completion.
 4. Revoke or downgrade a test device with a pending request. Verify stale approval cannot succeed. Disable strict mode, reconnect and verify old events and the old epoch are ignored. Disconnect Windows during a write: no automatic replay; reconcile the result on Windows. Check local Codex still works independently.
 5. Remove test computers in the Hub and revoke the test devices on Windows. Restore test roles and strict settings. Existing Desktop history must remain intact.
+
+## Ordinary Windows view-only identity check
+
+Use isolated HTTPS, a disposable ordinary test device and a locally trusted certificate. Run `pnpm exec vitest run src/server/multiHost` first. With no real device authorization, intercept `/hub-api/ordinary` in a browser test using synthetic responses.
+
+1. At 375×812 light and 768×1024 dark open `/#/windows-view`. Verify only the local list is loaded. Submit an ordinary view link. Only pair and me may reach the peer, in this order; never record secrets.
+2. Refresh. Verify there are no remote calls. Click “重新核验”: only me is sent. Reject a changed role, mismatched ID/channel, invalid certificate and Hub V1 link. Verify no credentials survive failed pairing.
+3. Check the standalone listener rejects V1, has no local Codex RPC and uses its own secure cookie. Remove the test record on Ubuntu and revoke the corresponding device in Windows. Stop the isolated listener after the trial.
