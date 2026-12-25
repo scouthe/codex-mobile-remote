@@ -1,8 +1,8 @@
 <template>
   <section class="windows-tree">
     <div class="windows-caption">
-      <button class="windows-name" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
-        <span>{{ collapsed ? '›' : '⌄' }}</span>
+      <button class="windows-name" :aria-expanded="!folds.collapsed" @click="folds.collapsed = !folds.collapsed">
+        <span>{{ folds.collapsed ? '›' : '⌄' }}</span>
         <i class="hub-dot" :class="{ online: online }"></i>
         <strong>{{ node.host.name }}</strong>
       </button>
@@ -10,12 +10,11 @@
         {{ node.busy ? '连接中' : online ? roleName(node.host.role) : '重连' }} ↻
       </button>
     </div>
-    <template v-if="!collapsed">
+    <template v-if="!folds.collapsed">
       <div v-if="node.error" class="windows-empty">{{ node.error }}</div>
       <div v-else-if="!groups.length" class="windows-empty">{{ node.loading || node.busy ? '加载会话…' : search ? '没有匹配的对话' : '暂无对话' }}</div>
-      <details v-for="(group,index) in groups" :key="group.path"
-        :open="!!search || group.rows.some(t => t.id === activeId) || index === 0">
-        <summary :title="group.path">
+      <details v-for="(group,index) in groups" :key="group.key" :open="isOpen(group, index)">
+        <summary :title="group.path" @click.prevent="folds.openByPath.set(group.key, !isOpen(group, index))">
           <span>{{ group.title }}</span><small>{{ group.rows.length }}</small>
         </summary>
         <button v-for="item in group.rows" :key="item.id" :title="item.title || item.preview || ''"
@@ -32,13 +31,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { directoryGroups, type WindowsNode } from './catalog'
+import { computed, reactive } from 'vue'
+import { createWindowsFolds, directoryGroups, type WindowsNode } from './catalog'
 import { roleName } from './client'
 const props = defineProps<{ node: WindowsNode; search: string; activeId: string }>()
 defineEmits<{ select: [id:string]; more: []; connect: [] }>()
-const collapsed = ref(false)
 const online = computed(() => props.node.host.state === 'online')
 const groups = computed(() => directoryGroups(props.node.threads, props.search))
-watch(() => [props.activeId, props.search], () => { if (props.activeId || props.search) collapsed.value = false })
+// Search results expand temporarily without overwriting the normal tree.
+const folds = computed(() => props.search.trim() ? reactive(createWindowsFolds()) : props.node.folds)
+
+function isOpen(group: ReturnType<typeof directoryGroups>[number], index: number) {
+  return folds.value.openByPath.get(group.key)
+    ?? (!!props.search.trim() || index === 0 || group.rows.some(t => t.id === props.activeId))
+}
 </script>

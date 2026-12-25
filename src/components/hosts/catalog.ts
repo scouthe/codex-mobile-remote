@@ -5,8 +5,14 @@ import { clearAndroidConversationCache } from '../../cache/androidConversationCa
 import { describe, hub, HubFailure, scopeOf, type Registry } from './client'
 import { workspaceTitleOf } from './workspacePath'
 
+// The mobile drawer unmounts on close. Keep manual choices with each host instead.
+export function createWindowsFolds() {
+  return { collapsed: false, openByPath: new Map<string, boolean>() }
+}
+
 export type WindowsNode = {
   host: Host
+  folds: ReturnType<typeof createWindowsFolds>
   threads: Page['threads']
   busy: boolean
   loading: boolean
@@ -15,7 +21,7 @@ export type WindowsNode = {
 }
 
 export function directoryGroups(threads: Page['threads'], search: string) {
-  const paths = new Map<string, { path: string; title: string; rows: Page['threads'] }>()
+  const paths = new Map<string, { key: string; path: string; title: string; rows: Page['threads'] }>()
   const term = search.trim().toLowerCase()
   for (const item of threads) {
     const path = item.cwd || ''
@@ -23,7 +29,7 @@ export function directoryGroups(threads: Page['threads'], search: string) {
     const key = path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
     let group = paths.get(key)
     if (!group) {
-      group = { path, title: workspaceTitleOf(path) || path || '其他对话', rows: [] }
+      group = { key, path, title: workspaceTitleOf(path) || path || '其他对话', rows: [] }
       paths.set(key, group)
     }
     group.rows.push(item)
@@ -131,7 +137,7 @@ export function useWindowsCatalog() {
         void clearAndroidConversationCache([host.hostId, host.deviceId])
       }
       hosts.value = nodes.map(host => hosts.value.find(n => n.host.hostId === host.hostId) ??
-        { host, threads: [], error: '', cursor: '', loading: false, busy: false })
+        { host, folds: createWindowsFolds(), threads: [], error: '', cursor: '', loading: false, busy: false })
       for (const node of hosts.value) {
         const id = node.host.hostId
         if (!active.has(id) && !retry.has(id)) void connect(node)

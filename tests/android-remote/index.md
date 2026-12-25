@@ -51,3 +51,11 @@ Prerequisites: password-protected Hub, paired test Windows device. Ordinary mode
 1. Open 5900 on desktop and Android. Verify the computer filter, Ubuntu projects and Windows directory groups. Select a Windows thread, load older messages, then switch back. Verify that only the selected host's conversation opens, without file, terminal or write actions in view mode.
 2. In a test environment, change the remote role and refresh the host. Verify idle send, busy queue, steer and interrupt route to the original ID. Check a newly selected turn blocks stale actions. Simulate a lost receipt: do not retry. Confirm only full may respond to approvals. Ordinary mode cannot prevent a Desktop race after the last check.
 3. Reopen the same thread in Android. Verify the cached preview is superseded by live text. Remove or revoke the test binding and verify only that device's cache is cleared. Restore roles, revoke disposable test credentials and leave production credentials untouched.
+
+### Windows sidebar fold state
+
+Use a simulated Windows host with conversations in two directories. Check 375×812 light and 768×1024 dark.
+
+1. Open a conversation in the first directory. Collapse that directory, expand the second, then collapse the whole Windows host. Tap the chat outside the drawer (on desktop, hide the sidebar). Reopen it: the host stays collapsed. Expand it: only the second directory is open. These actions must not reconnect or reload the thread list.
+2. Search for the first conversation. It should appear temporarily. Clear the search: only the second directory should be open again.
+3. Select a conversation in the second directory. Reopen the sidebar, collapse that directory too, and hide/reopen the sidebar. Both directories must stay closed, including the active one. Reload the page to reset the in-memory choices; discard the simulated session.
