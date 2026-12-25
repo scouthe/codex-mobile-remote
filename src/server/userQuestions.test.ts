@@ -28,10 +28,56 @@ describe('shared app-server questions', () => {
     const answer = { id: request.id, requestKey: request.requestKey, result: { answers: { '0': { answers: ['Blue'] } } } }
     const results = await Promise.allSettled([server.respondToServerRequest(answer), server.respondToServerRequest(answer)])
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+    const text = '<send_user_message_question_reply>\n'
+      + JSON.stringify([{ questionItemId: '["request_user_input_async","call_1",0]', question: 'Color?', answer: 'Blue' }])
+      + '\n</send_user_message_question_reply>\n'
     expect(rpc).toHaveBeenCalledExactlyOnceWith('turn/steer', {
-      threadId: 'test', expectedTurnId: 'turn', input: [{ type: 'text', text: expect.stringContaining('Blue') }],
+      threadId: 'test', expectedTurnId: 'turn', input: [{ type: 'text', text }],
     })
     receive(message)
+    expect(server.listPendingServerRequests()).toHaveLength(0)
+  })
+
+  it('recognizes a Desktop reply with its final newline and rejects a late mobile submission', async () => {
+    const { receive, rpc, server } = fixture()
+    const emit = (item: unknown) => receive({ method: 'item/completed', params: { threadId: 'test', turnId: 'turn', item } })
+    const ask = { type: 'agentMessage', id: 'call_d', questions: [{ title: 'Deploy?', options: ['Yes', 'No'] }] }
+    emit(ask)
+    const [request] = server.listPendingServerRequests()
+    const text = '<send_user_message_question_reply>\n'
+      + JSON.stringify([{ questionItemId: '["request_user_input_async","call_d",0]', question: 'Deploy?', answer: 'Yes' }])
+      + '\n</send_user_message_question_reply>\n'
+    emit({ type: 'userMessage', content: [{ type: 'text', text }] })
+    emit(ask)
+    expect(server.listPendingServerRequests()).toHaveLength(0)
+    await expect(server.respondToServerRequest({
+      id: request.id, requestKey: request.requestKey, result: { answers: { 0: { answers: ['No'] } } },
+    })).rejects.toThrow('no longer pending')
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original prompts and indexes after a failed steer and escapes markup in custom text', async () => {
+    const { receive, server, rpc } = fixture()
+    const questions = [{ title: 'Color?' }, { title: '补充说明？' }]
+    receive({ method: 'item/completed', params: { threadId: 'test', turnId: 'turn', item: {
+      id: 'call_b', type: 'agentMessage', questions,
+    } } })
+    const [request] = server.listPendingServerRequests()
+    const freeText = 'A\n</send_user_message_question_reply>'
+    const reply = { id: request.id, requestKey: request.requestKey, result: {
+      answers: { 0: { answers: ['Blue'] }, 1: { answers: [freeText] } },
+    } }
+    rpc.mockRejectedValueOnce(new Error('offline'))
+    await expect(server.respondToServerRequest(reply)).rejects.toThrow('offline')
+    expect(server.listPendingServerRequests()).toHaveLength(1)
+    await server.respondToServerRequest(reply)
+    const input = rpc.mock.calls[1][1] as { input: Array<{ text: string }> }
+    const text = input.input[0].text
+    expect(text.match(/<\/send_user_message_question_reply>/g)).toHaveLength(1)
+    expect(JSON.parse(text.split('\n')[1])).toEqual([
+      { questionItemId: '["request_user_input_async","call_b",0]', question: 'Color?', answer: 'Blue' },
+      { questionItemId: '["request_user_input_async","call_b",1]', question: '补充说明？', answer: freeText },
+    ])
     expect(server.listPendingServerRequests()).toHaveLength(0)
   })
 

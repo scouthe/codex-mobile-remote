@@ -57,7 +57,15 @@
 5. Replay a nonblocking input request and a structured async agent message.
    The composer stays available. Check secret fields use password inputs.
    Duplicate frames must not duplicate the question. Replies to async messages
-   must target the original active turn, never start a new task.
+   must target the original active turn, never start a new task. Inspect the
+   async steer: each answer has its original indexed questionItemId, question
+   text and answer, and the closing tag is followed by a newline.
+   Select without submitting: no receipt. Retry after a simulated failure,
+   double-tap submit and verify one successful request and a short-lived
+   “Answer sent to the current task” receipt. Change threads or reload:
+   the receipt must not follow. Answer first in Desktop (trailing newline),
+   then replay the same question. The mobile card stays closed and no local
+   success receipt appears for the remote answer.
 6. Keep a markdown link visible in the isolated TestChat transcript during
    the question. Verify its label, local browse URL and absolute-path title.
 

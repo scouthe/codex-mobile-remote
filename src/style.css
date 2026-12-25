@@ -145,6 +145,7 @@
 .thread-composer-attachment-status.has-error { color: #b91c1c; }
 :root.dark .thread-composer-attachment-status { color: #cbd5e1; }
 :root.dark .thread-composer-attachment-status.has-error { color: #fca5a5; }
+:root.dark .question-sent { @apply bg-emerald-950 text-emerald-200; }
 :root.dark .question-card { @apply border-zinc-700 bg-zinc-900 text-zinc-100; }
 :root.dark .question-card :is(.question-head, .question-category, .question-copy small, .question-number, .question-actions, .question-text) { @apply text-zinc-400; }
 :root.dark .question-card :is(.question-count, .question-choice) { @apply bg-zinc-800; }

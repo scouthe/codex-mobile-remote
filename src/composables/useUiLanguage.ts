@@ -405,6 +405,7 @@ const zhCN: Record<string, string> = {
   'Submitting…': '提交中…',
   'Next question': '下一题',
   'Submit answers': '提交回答',
+  'Answer sent to the current task': '回答已发送到当前任务',
   'This question could not be displayed.': '问题格式无法识别，请在发起端查看。',
   'Fail Tool Call': '使工具调用失败',
   'Success (Empty)': '成功（空结果）',

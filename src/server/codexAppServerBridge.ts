@@ -8472,7 +8472,8 @@ export class AppServerProcess {
     if (item.type === 'userMessage' && Array.isArray(item.content)) {
       for (const part of item.content) {
         const text = readNonEmptyString(asRecord(part)?.text)
-        const markup = /^<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>$/.exec(text)
+        // Desktop terminates the envelope with a newline; older mobile replies did not.
+        const markup = /^<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>$/.exec(text.trim())
         if (!markup) continue
         try {
           const answers: unknown = JSON.parse(markup[1])
@@ -8509,13 +8510,16 @@ export class AppServerProcess {
     const turnId = readNonEmptyString(params?.turnId)
     const values = asRecord(asRecord(result)?.answers)
     const questions = Array.isArray(params?.questions) ? params.questions : []
-    const answers = questions.map((_, i) => {
+    const answers = questions.map((row, i) => {
+      // Desktop sends both the question ID and the original prompt.
+      // Take the prompt from the pending request, never from the browser reply.
+      const question = readNonEmptyString(asRecord(row)?.question)
       const entries = asRecord(values?.[i])?.answers
-      if (!Array.isArray(entries) || !readNonEmptyString(entries[0])) throw new Error('Answer every question')
-      return { questionItemId: JSON.stringify(['request_user_input_async', params?.itemId, i]), answer: entries[0] }
+      if (!question || !Array.isArray(entries) || !readNonEmptyString(entries[0])) throw new Error('Answer every question')
+      return { questionItemId: JSON.stringify(['request_user_input_async', params?.itemId, i]), question, answer: entries[0] }
     })
     const text = '<send_user_message_question_reply>\n' + JSON.stringify(answers).replace(/</g, '\\u003c')
-      + '\n</send_user_message_question_reply>'
+      + '\n</send_user_message_question_reply>\n'
     await this.threadBroker.runExclusive(threadId, async () => {
       if (this.pendingServerRequests.get(request.id) !== request) throw new Error('This request is no longer pending')
       await this.rpc('turn/steer', { threadId, expectedTurnId: turnId, input: [{ type: 'text', text }] })
