@@ -1,5 +1,5 @@
 <template>
-  <KeepAlive v-if="ready">
+  <KeepAlive v-if="ready" exclude="HubWorkspace">
     <component :is="workspace" :key="tool" />
   </KeepAlive>
   <div v-else class="workspace-loading" role="status">正在打开工作台…</div>
@@ -11,10 +11,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { rememberWorkspaceRoute } from './composables/workspaceNavigation'
 
 const CodexWorkspace = defineAsyncComponent(() => import('./CodexWorkspace.vue'))
+const HubWorkspace = defineAsyncComponent(() => import('./components/hosts/HubWorkspace.vue'))
 const DshWorkspace = defineAsyncComponent(() => import('./components/workspace/DshWorkspace.vue'))
 const route = useRoute(), router = useRouter(), ready = ref(false)
-const tool = computed(() => String(route.name).startsWith('dsh') ? 'dsh' : 'codex')
-const workspace = computed(() => tool.value === 'dsh' ? DshWorkspace : CodexWorkspace)
+const tool = computed(() => route.name === 'hosts' ? 'hosts' : String(route.name).startsWith('dsh') ? 'dsh' : 'codex')
+const workspace = computed(() => tool.value === 'hosts' ? HubWorkspace : tool.value === 'dsh' ? DshWorkspace : CodexWorkspace)
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 function applyTheme() {
   const preference = localStorage.getItem('codex-web-local.dark-mode.v1') || 'system'
@@ -23,5 +24,5 @@ function applyTheme() {
 applyTheme()
 onMounted(async () => { await router.isReady(); ready.value = true; media.addEventListener('change', applyTheme); window.addEventListener('storage', applyTheme) })
 onUnmounted(() => { media.removeEventListener('change', applyTheme); window.removeEventListener('storage', applyTheme) })
-watch(() => route.fullPath, path => { if (ready.value) rememberWorkspaceRoute(tool.value, path) })
+watch(() => route.fullPath, path => { if (ready.value && tool.value !== 'hosts') rememberWorkspaceRoute(tool.value, path) })
 </script>

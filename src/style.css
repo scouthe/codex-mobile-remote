@@ -2446,3 +2446,41 @@
   .phone-agent-toolbar-actions { gap:5px; }
   .phone-button { padding:6px 9px; }
 }
+
+/* Multi-host workspace: same layout primitives as the local conversation. */
+.hub-main,.hub-side { --hub-line:#e4e4e7; --hub-dim:#66666f; --hub-soft:#f5f5f6; --hub-selected:#e6e7ea; }
+:root.dark .hub-main,:root.dark .hub-side { --hub-line:#404047; --hub-dim:#b2b2bc; --hub-soft:#252529; --hub-selected:#393940; }
+.hub-side { padding: max(16px,env(safe-area-inset-top)) 12px 12px; gap:12px; }
+.hub-side button,.hub-link,.hub-edit button,.hub-request>button { color:inherit; padding:8px 10px; border:0; border-radius:9px; background:transparent; font-size:14px; }
+.hub-heading,.hub-hosts button,.hub-card,.hub-edit { display:flex; gap:10px; align-items:center; width:100%; text-align:left; }
+.hub-heading { justify-content:space-between; }
+.hub-side .hub-home { text-align:left; color:var(--hub-dim); }
+.hub-hosts { max-height:32vh; overflow-y:auto; padding-bottom:10px; border-bottom:1px solid var(--hub-line); }
+.hub-hosts button>span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; flex:1; }
+.hub-side button:hover,.hub-side button[aria-current=true],.hub-link:hover,.hub-edit button:hover,.hub-request>button:hover { background:var(--hub-selected); }
+.hub-dot { flex:none; display:inline-block; width:8px; height:8px; border-radius:50%; background:#a1a1aa; }
+.hub-dot.online { background:#16a377; }
+.hub-overview { flex:1; min-height:0; overflow:auto; padding:clamp(20px,6vh,68px) 20px 40px; }
+.hub-overview>* { width:100%; max-width:570px; margin:0 auto; }
+.hub-overview h2 { font-size:clamp(24px,3vw,32px); font-weight:550; letter-spacing:-.025em; }
+.hub-overview p,.hub-label,.hub-main small,.hub-side small,.hub-heading span,.hub-card>span:last-child { color:var(--hub-dim); font-size:13px; line-height:1.65; }
+.hub-overview p { margin-bottom:22px; margin-top:6px; }
+.hub-card { padding:14px 16px; margin-top:10px; background:transparent; border:1px solid var(--hub-line); border-radius:14px; color:inherit; }
+.hub-card:hover { background:var(--hub-soft); }
+.hub-card>span:first-of-type { flex:1; overflow-wrap:anywhere; font-size:15px; font-weight:500; }
+.hub-card small { display:block; font-weight:400; }
+.hub-overview>.agent-create { display:block; }
+.hub-edit { justify-content:flex-end; }
+.hub-edit button { font-size:12px; color:var(--hub-dim); flex:none; }
+.hub-pair { padding-top:28px; }
+.hub-pair h3 { font-weight:550; font-size:17px; }
+.hub-pair label { display:block; font-size:13px; margin:14px 0; }
+.hub-overview input { display:block; min-width:0; width:100%; padding:11px; color:inherit; background:var(--hub-soft); border:1px solid var(--hub-line); border-radius:10px; font-size:15px; margin-top:6px; }
+.hub-main .agent-composer-controls small { margin-right:auto; max-width:40%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.hub-main .agent-composer-controls .agent-create { background:#242428; color:white; }
+:root.dark .hub-main .agent-composer-controls .agent-create { background:#eeeef2; color:#18181b; }
+.hub-request,.hub-queue { max-height:32dvh; overflow:auto; font-size:13px; padding:10px; border:1px solid var(--hub-line); border-radius:12px; margin-bottom:8px; }
+.hub-request pre,.hub-queue p { white-space:pre-wrap; overflow-wrap:anywhere; }
+.hub-main .agent-composer-area { max-height:64dvh; overflow:auto; }
+.hub-main .agent-composer textarea { min-height:46px; }
+.hub-main .agent-project-path { padding-top:4px; }

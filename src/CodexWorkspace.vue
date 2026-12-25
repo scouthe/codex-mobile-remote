@@ -8,6 +8,16 @@
           @scroll="onSidebarScroll"
         >
           <WorkspaceToolPicker v-if="!isSidebarCollapsed" current-tool="codex" />
+          <button v-if="!isSidebarCollapsed" class="sidebar-skills-link" type="button"
+            @click="router.push({ name: 'hosts' }); isMobile && setSidebarCollapsed(true)">
+            <span class="sidebar-skills-link-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7">
+                <rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v3m-5 0h10"/>
+              </svg>
+            </span>
+            <span class="sidebar-skills-link-copy"><span class="sidebar-skills-link-title">我的电脑</span>
+              <span class="sidebar-skills-link-subtitle">本机与远程 Windows</span></span>
+          </button>
           <SidebarThreadControls
             v-if="!isSidebarCollapsed"
             class="sidebar-thread-controls-host"
@@ -5613,7 +5623,7 @@ watch(
   async (threadId) => {
     if (!hasInitialized.value) return
     if (isRouteSyncInProgress.value) return
-    if (isHomeRoute.value || isSkillsRoute.value || isAutomationsRoute.value) return
+    if (route.name === 'hosts' || isHomeRoute.value || isSkillsRoute.value || isAutomationsRoute.value) return
 
     if (!threadId) {
       if (route.name !== 'home') {

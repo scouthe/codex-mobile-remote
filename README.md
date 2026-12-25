@@ -3,6 +3,17 @@
 通过网页或 Android App，远程使用 Linux 主机上的 Codex 和 DeepSeek Harness（DSH）。
 Codex 继续与连接同一官方 app-server 的 Codex Desktop 同步；DSH 直接使用本机已有的原生网页及其模型、插件和历史。
 
+## 我的电脑：Windows Hub V1（开发分支）
+
+使用同一个 5900 入口，在本机 Ubuntu 和已配对的 Windows 电脑之间切换。打开侧栏 → **我的电脑**，或访问 `/#/hosts`。Android 使用同一网页，不需要换 APK。
+
+1. 先为 5900 配置 Web 密码。手机访问 Ubuntu 时使用可信 HTTPS；不要在不受信任的明文 HTTP 网络中粘贴配对码。
+2. Windows 需要支持冻结版 Hub V1（契约 `e7c4ba9`）的 Codex++ 定制版，启用严格 Desktop 模式并保持官方 Desktop 运行。**普通 Codex++ v2.9.19 不兼容**。本仓库不安装 Windows 端。
+3. 从 Windows 生成 Hub 专用局域网或 Tailscale 链接（带 `pair`、`fp`、`hostId`、`hub=1`），在“我的电脑”粘贴完整链接。Ubuntu 主动连接 Windows 的 HTTPS/WSS（默认 57361，私有 IPv4 或解析至私网的 .local/.ts.net），无需把该端口暴露到公网。
+4. 选择电脑，再选历史对话或官方项目。`view` 只读，`message` 可新建和发送，`full` 可处理支持的审批。发送、引导、停止均受实际能力限制。仅当前打开的会话可实时显示待办；结果未知时先核对 Windows，切勿直接重发。
+
+设备资料在 Ubuntu 用户的 `.local/share/codex-remote/hub-v1` 下，密钥和注册表由同一系统用户保管。移除仅清除 Hub 本地绑定和操作记录，不删除远端对话；请同时在 Windows 撤销授权。此版远程会话以文本为主，不转发本机文件、终端或执行队列。
+
 ## 本地手机 Agent 窗口
 
 左侧 **手机 Agent**（`#/phone-agent`）连接本机 UI-Venus-2 手机控制框架。输入自然语言任务后，可查看执行步骤、最新手机截图、最终结果，并随时停止。需要人工处理时点击 **接管手机** 开启实时画面，可点击、滑动、长按、输入文字，以及使用 **亮屏/息屏**。任务由服务器执行，刷新页面会恢复历史；选择已完成任务后发送消息，会将该任务的目标与结果作为后续指令的上下文，点击 **新任务** 则独立开始。任务执行期间需先停止或等待结束，再发送下一条指令。

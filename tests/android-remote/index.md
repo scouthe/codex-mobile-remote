@@ -25,3 +25,13 @@ pnpm exec vitest run src/native/codexAndroid.test.ts
 These tests intentionally do not read shared files. File bytes are read only
 when the caller explicitly invokes the native `readSharedContent(uri)` method,
 so a large Android share cannot be pulled into JavaScript accidentally.
+
+## Multi-host Windows Hub V1 (Web and Android)
+
+Prerequisites: an isolated password-protected Ubuntu Hub, two V1 test devices with separate host IDs, and disposable Windows test threads. Real pairing and Desktop actions require the owner's approval. Without the Windows build, run `pnpm exec vitest run src/server/multiHost` for the isolated transport and contract checks only.
+
+1. Open **我的电脑** from the Codex sidebar. Verify light/dark modes on desktop and 375×812 / 768×1024. Submit a non-Hub link and an incorrect certificate fingerprint: no ordinary pairing fallback; no secrets in browser storage or responses.
+2. Pair the authorized test devices with their dedicated LAN links. Rename one, refresh and select it. Open an existing thread, load older history, then switch devices. Even for equal thread IDs, messages, drafts and pending approvals must not cross devices.
+3. Open a test project and create an empty thread. Send text in idle and busy states. Verify the Windows queue alone receives the busy action. Explicitly steer/stop turn A, then race the request with turn B. B must remain unchanged. Stop acceptance must not report task completion.
+4. Revoke or downgrade a test device with a pending request. Verify stale approval cannot succeed. Disable strict mode, reconnect and verify old events and the old epoch are ignored. Disconnect Windows during a write: no automatic replay; reconcile the result on Windows. Check local Codex still works independently.
+5. Remove test computers in the Hub and revoke the test devices on Windows. Restore test roles and strict settings. Existing Desktop history must remain intact.
