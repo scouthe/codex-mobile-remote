@@ -29,3 +29,20 @@
 #### Rollback/Cleanup
 
 - Clear the test goal after verification. No thread history or task output is created by this feature.
+
+### Persistent task board and goal budget
+
+- Setup: load two Persistent chats and one normal chat. Use a test provider with
+  plan and sleep events, and a paused goal on the selected chat. Record the old budget.
+- In the sidebar open Long tasks. Only the two Persistent chats should be listed.
+  Set one to wait for input and the other to sleep. Check current/next stage, wake
+  estimate, elapsed turn and cumulative goal time. Complete sleep, start a second
+  turn and check the old estimate and stages disappear. An unknown time stays hidden.
+- Try an invalid fractional budget, then save 25000 and refresh. Simulate one failed
+  save and retry. Verify the change in a second client. Remove the limit explicitly;
+  the request must send null and preserve the paused status and objective.
+- On light and dark 375×812 and 768×1024 layouts, check overflow, select the
+  second row to navigate and verify no new polling or history fan-out while open.
+  An ordinary Persistent session without a goal must not create one automatically.
+- Cleanup: restore the original budget on the test goal or clear that goal. Close
+  the test board and remove any request interception.

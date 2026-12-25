@@ -65,7 +65,7 @@ export type TaskStreamCursor = {
 }
 
 export type TaskActiveRequest = {
-  id: number
+  id: string | number
   kind: 'approval' | 'user_input' | 'other'
   method: string
   receivedAtIso: string
@@ -79,6 +79,7 @@ export type TaskSnapshot = {
   /** The most recently terminal turn, retained to reject delayed old events. */
   terminalTurnId: string
   currentActivity: TaskActivity
+  progress?: import('../task/taskProgress').TaskProgress
   queueDepth: number
   activeRequest: TaskActiveRequest | null
   writerClient: TaskWriterIdentity | null

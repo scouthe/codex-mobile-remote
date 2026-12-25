@@ -29,3 +29,38 @@
 
 #### Rollback/Cleanup
 - Decline or cancel the MCP request after verification, and close any opened authorization URL if it was only used for testing.
+
+### Desktop and mobile user questions
+
+#### Prerequisites
+- Use a disposable shared Codex app-server, a second protocol client and an
+  isolated test provider. Connect Codexapp through the official proxy. Open
+  the same thread in two clients. Test 375×812 and 768×1024 in both themes.
+
+#### Steps and expected results
+1. Have the other client start a Plan turn that calls `request_user_input`.
+   Verify the bridge sees `activeFlags: ["waitingOnUserInput"]` and rejoins
+   with `excludeTurns: true` only when it has not already received the question.
+   Opening an ordinary active thread must not acquire a writer.
+2. Use a choice with a recommended label and descriptions, followed by a
+   text-only question with `options: null, isOther: false`. Verify no option
+   is pre-selected. Go back, override the choice with custom text, and
+   return to the second question. Only one answer per question is submitted.
+   Verify the footer remains reachable with a short visual viewport.
+3. Reject the first submission at the transport. Verify the answers remain,
+   retry once, and check the provider gets the original question IDs and
+   answers, both cards disappear, and the original turn continues once.
+4. Repeat with Desktop answering first and again after restarting only the
+   test bridge. The other card closes on `serverRequest/resolved`; attempts
+   to answer an expired request must not send another turn. Check numeric
+   ID 0 and string ID "0" remain distinct.
+5. Replay a nonblocking input request and a structured async agent message.
+   The composer stays available. Check secret fields use password inputs.
+   Duplicate frames must not duplicate the question. Replies to async messages
+   must target the original active turn, never start a new task.
+6. Keep a markdown link visible in the isolated TestChat transcript during
+   the question. Verify its label, local browse URL and absolute-path title.
+
+#### Cleanup
+- Close temporary clients and stop only the test containers. Discard the
+  disposable sessions. Do not submit answers to real user questions.

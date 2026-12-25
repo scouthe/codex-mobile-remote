@@ -25,8 +25,55 @@
 - After browser refresh, reopening a thread restores the model persisted for that thread.
 - Forked or newly created threads keep the resolved model returned by Codex, including fallback to the supported default model when needed.
 - Forking a nonselected thread from the sidebar uses that source thread’s persisted model.
-- If the selected thread’s persisted model is not returned in the latest model list, the composer still shows that model as the active selection instead of falling back to the placeholder label.
+- A retired model from a thread or saved selection never reappears. The composer picks an available current model or explains that none is available. Reading a thread does not change it.
 - Removing a thread prunes its saved per-thread model state, and model selection continues to update normally for the remaining threads without runtime errors.
 
 #### Rollback/Cleanup
 - Reset each tested thread back to its original model selection if you changed an existing conversation for the test.
+
+### Current Astra/Sol models and Persistent
+
+Use an isolated app-server with two threads, a provider advertising old models and
+`gpt-6.3-astra` / `gpt-6.2-sol`, and a second client. Advertise Persistent only
+on Astra via `model/list`. Use a local test upstream to avoid real usage.
+
+1. Open each thread at 375×812 and 768×1024, in both themes. Only the newest
+   stable Astra (6.3+) and Sol (6.2+) should appear. Old and vendor models must
+   remain absent even after loading an older thread. Check the empty-list warning.
+2. Select Ultra, then ∞ Persistent. Check the token warning and click again to
+   restore Ultra. Switch to Sol while enabled: Persistent must disappear. A
+   text-only model must require removal of image attachments before submission.
+3. Toggle the bolt beside the microphone on a model with a priority tier. Check `thread/settings/update`
+   and the other client's notification. Reload and switch threads. No
+   `config/batchWrite` or extra model-list fetch per selection is expected.
+4. Queue a Plan message, change preferences, restart the test bridge, then
+   drain the queue. Verify the original model, effort and tier, including
+   `collaborationMode.settings.reasoning_effort`. Repeat with a writer conflict
+   and retryable failure. Steer must use `turn/steer` with the active turn ID.
+5. Replay a sleep item: the task stays active and displays Resting until the
+   item completes. A terminal event, not sleep, ends the task.
+
+Cleanup: stop the isolated bridge and discard its test data and browser profile.
+Do not change the real provider, official model catalog or authentication files.
+
+### Fast shortcut and failure recovery
+
+Use the same isolated threads and viewports as above. Enable microphone support,
+keep the tablet sidebar open, and arrange for one model to have no Fast tier.
+
+1. With Persistent selected, tap the gray bolt. It must be directly accessible
+   in the composer, at least 40px wide, with no duplicate toggle under +.
+   Expect one speed-only update (`threadId`, `serviceTier: "priority"`).
+   After success the bolt is filled amber. No model, effort or Plan change.
+2. Delay the next update, tap again, and switch threads. Only the original
+   thread should be busy. Reject the update: the original bolt remains on and
+   its alert invites a retry. Retry successfully: tier is null, bolt gray,
+   alert gone. Verify the converse failure when enabling Fast.
+3. Reload and verify the confirmed speed. Simulate a Desktop settings update
+   and check the bolt follows it without echoing another write. Select the
+   unsupported model and verify the bolt disappears.
+4. On a new draft, toggle Fast before sending. No thread settings RPC should
+   occur until a thread exists; check the tier on the first turn.
+
+Cleanup: close test contexts and discard the fixtures. Never send a real
+priority request to validate the UI.

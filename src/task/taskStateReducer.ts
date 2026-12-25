@@ -7,6 +7,9 @@ import type {
   TaskTimelineEvent,
 } from '../types/task'
 import type { RpcNotification } from '../api/codexRpcClient'
+import { isServerRequestId } from '../userQuestions'
+
+import { advanceTaskProgress, taskTimestamp } from './taskProgress'
 
 const MAX_TIMELINE_EVENTS = 200
 
@@ -112,6 +115,8 @@ function activityForNotification(method: string, params: unknown): TaskActivity 
   const record = asRecord(params)
   const item = asRecord(record?.item)
   const type = readString(item?.type).toLowerCase()
+  if (type === 'sleep' && method === 'item/started') return { kind: 'thinking', label: 'Resting', details: [] }
+  if (type === 'sleep' && method === 'item/completed') return { kind: 'thinking', label: 'Thinking', details: [] }
   if (method === 'turn/started' || type === 'reasoning') return { kind: 'thinking', label: 'Thinking', details: [] }
   if (type === 'commandexecution' || method === 'item/commandExecution/outputDelta') {
     const command = readString(item?.command)
@@ -180,6 +185,7 @@ export function createTaskSnapshot(threadId: string, initial: Partial<TaskSnapsh
     state: initial.state ?? 'completed',
     activeTurnId: initial.activeTurnId ?? '',
     terminalTurnId: initial.terminalTurnId ?? '',
+    ...(initial.progress ? { progress: initial.progress } : {}),
     currentActivity: initial.currentActivity ?? { kind: 'idle', label: 'Idle', details: [] },
     queueDepth: initial.queueDepth ?? 0,
     activeRequest: initial.activeRequest ?? null,
@@ -398,7 +404,10 @@ export function reduceTaskSnapshot(previous: TaskSnapshot | undefined, observati
 
   if (method === 'turn/started') {
     state = 'starting'
-    startedAt = startedAt ?? atIso
+    const params = asRecord(notification?.params)
+    const start = taskTimestamp(asRecord(params?.turn)?.startedAt) ?? taskTimestamp(params?.startedAt)
+    startedAt = start ? new Date(start).toISOString()
+      : turnId && turnId === snapshot.activeTurnId ? startedAt ?? atIso : atIso
     finishedAt = null
     error = null
     activeTurnId = turnId || activeTurnId
@@ -497,16 +506,19 @@ export function reduceTaskSnapshot(previous: TaskSnapshot | undefined, observati
       }
     }
     const params = asRecord(notification?.params)
-    const id = typeof params?.id === 'number' ? params.id : 0
+    const id = isServerRequestId(params?.id) ? params.id : 0
     const requestMethod = readString(params?.method) || readString(params?.requestMethod)
     const kind = requestKind(requestMethod)
+    if (kind === 'user_input' && asRecord(params?.params)?.isBlocking === false) {
+      return { ...snapshot, streamCursor: mergeStreamCursor(snapshot.streamCursor, observation.streamCursor, notification) }
+    }
     activeRequest = { id, kind, method: requestMethod, receivedAtIso: atIso }
     state = kind === 'approval' ? 'waiting_approval' : kind === 'user_input' ? 'waiting_user_input' : state
     currentActivity = activityForNotification(method, { ...params, method: requestMethod }) ?? currentActivity
     timeline = appendTimeline(snapshot, makeEvent(snapshot, kind === 'approval' ? 'approval_request' : 'user_input_request', currentActivity.label, atIso, [], 'pending'))
   } else if (method === 'server/request/resolved') {
     const params = asRecord(notification?.params)
-    const resolvedId = typeof params?.id === 'number' && Number.isInteger(params.id) ? params.id : null
+    const resolvedId = isServerRequestId(params?.id) ? params.id : null
     const resolvesCurrentRequest = resolvedId === null
       || activeRequest === null
       || activeRequest.id === resolvedId
@@ -550,6 +562,9 @@ export function reduceTaskSnapshot(previous: TaskSnapshot | undefined, observati
     activeTurnId,
     terminalTurnId,
     currentActivity,
+    progress: !activeTurnId ? undefined : notification
+      ? advanceTaskProgress(snapshot.progress, notification, activeTurnId)
+      : snapshot.progress?.turnId === activeTurnId ? snapshot.progress : undefined,
     queueDepth,
     activeRequest,
     writerClient: observation.writerClient === undefined ? snapshot.writerClient : observation.writerClient,

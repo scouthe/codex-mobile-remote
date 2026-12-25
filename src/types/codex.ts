@@ -2,7 +2,8 @@ export type RpcEnvelope<T> = {
   result: T
 }
 
-export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+export const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const
+export type ReasoningEffort = typeof REASONING_EFFORTS[number]
 export type SpeedMode = 'standard' | 'fast'
 export type CollaborationModeKind = 'default' | 'plan'
 
@@ -79,6 +80,9 @@ export type UiThread = {
   sessionRevision?: string
   /** True when `inProgress` came from a session activity marker. */
   sessionActivityKnown?: boolean
+  /** Optional official per-thread settings and shared task start marker. */
+  reasoningEffort?: ReasoningEffort
+  taskStartedAt?: string
   /** Unified task-center state when the bridge can project it for a list row. */
   taskState?: 'queued' | 'starting' | 'running' | 'waiting_approval' | 'waiting_user_input' | 'steering' | 'completed' | 'failed' | 'canceled'
   /** Most recently terminal turn, used to reject delayed stream events. */
@@ -229,6 +233,7 @@ export type UiMessage = {
   fileChangeStatus?: UiFileChangeStatus
   messageType?: string
   messagePhase?: 'commentary' | 'final_answer'
+  questions?: import('../userQuestions').AsyncQuestion[]
   turnDurationMs?: number
   turnStatus?: 'inProgress' | 'completed' | 'failed' | 'interrupted'
   rawPayload?: string
@@ -242,7 +247,8 @@ export type UiMessage = {
 }
 
 export type UiServerRequest = {
-  id: number
+  id: string | number
+  requestKey?: string
   method: string
   threadId: string
   turnId: string
@@ -252,7 +258,8 @@ export type UiServerRequest = {
 }
 
 export type UiServerRequestReply = {
-  id: number
+  id: string | number
+  requestKey?: string
   result?: unknown
   followUpMessageText?: string
   error?: {

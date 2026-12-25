@@ -64,6 +64,9 @@ import type {
 import type { TaskSnapshot, TaskState, TaskActivity, TaskActiveRequest, TaskTimelineEvent, TaskWriterIdentity } from '../types/task'
 import { normalizePathForUi } from '../pathUtils.js'
 import { getTaskClientHeaders } from './codexRpcClient'
+import { isServerRequestId } from '../userQuestions'
+import { readTaskProgress, type TaskProgress } from '../task/taskProgress'
+import { normalizeQueuedSettings, normalizeReasoningEffort, parseModelCapabilities, type ModelCapabilities, type ModelSettings } from '../modelCapabilities'
 
 type CurrentModelConfig = {
   model: string
@@ -290,7 +293,7 @@ export type WorkspaceRootsState = {
 let workspaceRootsStatePromise: Promise<WorkspaceRootsState> | null = null
 let cachedWorkspaceRootsState: WorkspaceRootsState | null = null
 
-export type StoredQueuedMessage = {
+export type StoredQueuedMessage = Partial<ModelSettings> & {
   id: string
   text: string
   imageUrls: string[]
@@ -834,15 +837,9 @@ async function enrichThreadMessagesWithFallback(threadId: string, messages: UiMe
   }
 }
 
-function normalizeReasoningEffort(value: unknown): UiReasoningEffort | '' {
-  const allowed: UiReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
-  return typeof value === 'string' && allowed.includes(value as UiReasoningEffort)
-    ? (value as UiReasoningEffort)
-    : ''
-}
 
 function normalizeSpeedMode(value: unknown): SpeedMode {
-  return typeof value === 'string' && value.trim().toLowerCase() === 'fast'
+  return typeof value === 'string' && ['fast', 'priority'].includes(value.trim().toLowerCase())
     ? 'fast'
     : 'standard'
 }
@@ -867,6 +864,8 @@ export type ThreadTurnPage = {
 export type ThreadLiveState = {
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -885,6 +884,7 @@ export type ThreadLiveState = {
   /** Unified task-center snapshot; optional for older bridge responses. */
   taskState?: TaskState
   currentActivity?: TaskActivity
+  progress?: TaskProgress
   queueDepth?: number
   activeRequest?: TaskActiveRequest | null
   writerClient?: TaskWriterIdentity | null
@@ -934,6 +934,8 @@ async function getThreadSummaryV2(threadId: string): Promise<UiThread> {
 async function getThreadDetailV2(threadId: string): Promise<{
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -997,6 +999,7 @@ async function getThreadDetailV2(threadId: string): Promise<{
   return {
     model: normalizeThreadModelFromPayload(payload),
     modelProvider: normalizeThreadModelProviderFromPayload(payload),
+    ...threadModelPreferences(payload),
     messages: turnIndexesKnown ? normalized : omitUnknownTurnIndexes(normalized),
     inProgress,
     activeTurnId: readActiveTurnIdFromResponse(payload),
@@ -1015,6 +1018,8 @@ async function getThreadDetailV2(threadId: string): Promise<{
 async function getThreadFastDetailV2(threadId: string): Promise<{
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -1031,6 +1036,7 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
   partial: boolean
   taskState?: TaskState
   currentActivity?: TaskActivity
+  progress?: TaskProgress
   queueDepth?: number
   activeRequest?: TaskActiveRequest | null
   writerClient?: TaskWriterIdentity | null
@@ -1057,6 +1063,7 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
     streamCursor?: unknown
     taskState?: unknown
     currentActivity?: unknown
+    progress?: unknown
     queueDepth?: unknown
     activeRequest?: unknown
     writerClient?: unknown
@@ -1130,9 +1137,9 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
     }
     : undefined
   const activeRequestRecord = asRecord(payload.activeRequest)
-  const activeRequest = activeRequestRecord && typeof activeRequestRecord.id === 'number'
+  const activeRequest = activeRequestRecord && isServerRequestId(activeRequestRecord.id)
     ? {
-      id: Math.trunc(activeRequestRecord.id),
+      id: activeRequestRecord.id,
       kind: activeRequestRecord.kind === 'approval' || activeRequestRecord.kind === 'user_input' ? activeRequestRecord.kind : 'other',
       method: readString(activeRequestRecord.method),
       receivedAtIso: readString(activeRequestRecord.receivedAtIso),
@@ -1165,6 +1172,7 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
   return {
     model: normalizeThreadModelFromPayload(payload),
     modelProvider: normalizeThreadModelProviderFromPayload(payload),
+    ...threadModelPreferences(payload),
     messages: normalized,
     inProgress,
     activeTurnId,
@@ -1176,6 +1184,7 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
     ...(terminalTurnId ? { terminalTurnId } : {}),
     ...(taskState ? { taskState } : {}),
     ...(currentActivity ? { currentActivity } : {}),
+    progress: readTaskProgress(payload.progress),
     ...(typeof payload.queueDepth === 'number' ? { queueDepth: Math.max(0, Math.trunc(payload.queueDepth)) } : {}),
     ...(activeRequest !== undefined ? { activeRequest } : {}),
     ...(writerClient !== undefined ? { writerClient } : {}),
@@ -1263,6 +1272,8 @@ export async function getThreadSummary(threadId: string): Promise<UiThread> {
 export async function getThreadDetail(threadId: string): Promise<{
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -1291,6 +1302,8 @@ export async function getThreadDetail(threadId: string): Promise<{
 export async function getThreadFastDetail(threadId: string): Promise<{
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -1307,6 +1320,7 @@ export async function getThreadFastDetail(threadId: string): Promise<{
   partial: boolean
   taskState?: TaskState
   currentActivity?: TaskActivity
+  progress?: TaskProgress
   queueDepth?: number
   activeRequest?: TaskActiveRequest | null
   writerClient?: TaskWriterIdentity | null
@@ -1396,9 +1410,9 @@ export async function getThreadLiveState(threadId: string): Promise<ThreadLiveSt
       }
       : undefined
     const activeRequestRecord = asRecord(record?.activeRequest)
-    const activeRequest = activeRequestRecord && typeof activeRequestRecord.id === 'number'
+    const activeRequest = activeRequestRecord && isServerRequestId(activeRequestRecord.id)
       ? {
-        id: Math.trunc(activeRequestRecord.id),
+        id: activeRequestRecord.id,
         kind: activeRequestRecord.kind === 'approval' || activeRequestRecord.kind === 'user_input' ? activeRequestRecord.kind : 'other',
         method: readString(activeRequestRecord.method),
         receivedAtIso: readString(activeRequestRecord.receivedAtIso),
@@ -1446,6 +1460,7 @@ export async function getThreadLiveState(threadId: string): Promise<ThreadLiveSt
     return {
       model: normalizeThreadModelFromPayload(threadPayload),
       modelProvider: normalizeThreadModelProviderFromPayload(threadPayload),
+      ...threadModelPreferences(payload),
       messages: threadTurnStartIndexKnown
         ? normalizedMessages
         : omitUnknownTurnIndexes(normalizedMessages),
@@ -1469,6 +1484,7 @@ export async function getThreadLiveState(threadId: string): Promise<ThreadLiveSt
       liveStateError: readString(liveStateErrorRecord?.message),
       ...(taskState ? { taskState } : {}),
       ...(currentActivity ? { currentActivity } : {}),
+      progress: readTaskProgress(record?.progress),
       ...(typeof record?.queueDepth === 'number' ? { queueDepth: Math.max(0, Math.trunc(record.queueDepth)) } : {}),
       ...(activeRequest !== undefined ? { activeRequest } : {}),
       ...(writerClient !== undefined ? { writerClient } : {}),
@@ -1627,7 +1643,7 @@ function parseReviewLocation(value: string): {
     return { absolutePath: null, startLine: null, endLine: null }
   }
 
-  const match = trimmed.match(/^(.*?):(\d+)-(\d+)$/u)
+  const match = trimmed.match(/^(.*?):(\d+)(?:-(\d+))?$/u)
   if (!match) {
     return { absolutePath: trimmed || null, startLine: null, endLine: null }
   }
@@ -1635,17 +1651,17 @@ function parseReviewLocation(value: string): {
   return {
     absolutePath: match[1]?.trim() || null,
     startLine: Number(match[2]),
-    endLine: Number(match[3]),
+    endLine: Number(match[3] ?? match[2]),
   }
 }
 
-function parseReviewText(reviewText: string): UiReviewResult {
+export function parseReviewText(reviewText: string): UiReviewResult {
   const normalized = reviewText.replace(/\r\n/g, '\n').trim()
   if (!normalized) {
     return { reviewText: '', summary: '', findings: [] }
   }
 
-  const markerIndex = normalized.search(/\n(?:Full review comments|Review comment):\n/iu)
+  const markerIndex = normalized.search(/^(?:Full review comments|Review comment):\n/imu)
   const summary = markerIndex >= 0 ? normalized.slice(0, markerIndex).trim() : normalized
   const findingsSection = markerIndex >= 0 ? normalized.slice(markerIndex).trim() : ''
   const findings: UiReviewFinding[] = []
@@ -1682,40 +1698,21 @@ function parseReviewText(reviewText: string): UiReviewResult {
 
   return {
     reviewText: normalized,
-    summary,
+    summary: findings.length ? summary : normalized,
     findings,
   }
 }
 
-function readLatestReviewItem(payload: ThreadReadResponse, type: 'enteredReviewMode' | 'exitedReviewMode'): string | null {
-  const turns = Array.isArray(payload.thread.turns) ? payload.thread.turns : []
-  for (let turnIndex = turns.length - 1; turnIndex >= 0; turnIndex -= 1) {
-    const turn = turns[turnIndex]
-    const items = Array.isArray(turn?.items) ? turn.items : []
-    for (let itemIndex = items.length - 1; itemIndex >= 0; itemIndex -= 1) {
-      const item = items[itemIndex]
-      if (item?.type !== type) continue
-      const review = typeof item.review === 'string' ? item.review.trim() : ''
-      if (review) return review
-    }
-  }
-  return null
+export type RecentReview = {
+  turnId: string
+  label: string
+  status: string
+  text: string
+  error: string
 }
 
-export async function getThreadReviewResult(threadId: string): Promise<{
-  enteredReviewLabel: string | null
-  result: UiReviewResult | null
-}> {
-  const payload = await callRpc<ThreadReadResponse>('thread/read', {
-    threadId,
-    includeTurns: true,
-  })
-
-  const exitedReview = readLatestReviewItem(payload, 'exitedReviewMode')
-  return {
-    enteredReviewLabel: readLatestReviewItem(payload, 'enteredReviewMode'),
-    result: exitedReview ? parseReviewText(exitedReview) : null,
-  }
+export function getThreadReviewResult(threadId: string): Promise<RecentReview | null> {
+  return callRpc('review/latest', { threadId })
 }
 
 export async function getMethodCatalog(): Promise<string[]> {
@@ -1984,8 +1981,8 @@ export async function getThreadTerminalSnapshot(threadId: string): Promise<Threa
 }
 
 export async function replyToServerRequest(
-  id: number,
-  payload: { result?: unknown; error?: { code?: number; message: string } },
+  id: string | number,
+  payload: { requestKey?: string; result?: unknown; error?: { code?: number; message: string } },
 ): Promise<void> {
   await respondServerRequest({
     id,
@@ -2111,6 +2108,8 @@ export async function removeAccount(storageId: string): Promise<AccountsListResu
 export type ResumedThread = {
   model: string
   modelProvider: string
+  reasoningEffort?: UiReasoningEffort
+  serviceTier?: string | null
   messages: UiMessage[]
   inProgress: boolean
   activeTurnId: string
@@ -2134,6 +2133,7 @@ export async function resumeThread(threadId: string): Promise<ResumedThread> {
     return {
       model: normalizeThreadModelFromPayload(payload),
       modelProvider: normalizeThreadModelProviderFromPayload(payload),
+      ...threadModelPreferences(payload),
       messages: indexesKnown ? messages : omitUnknownTurnIndexes(messages),
       inProgress: readThreadInProgressFromResponse(payload),
       activeTurnId: readActiveTurnIdFromResponse(payload),
@@ -2181,6 +2181,15 @@ export async function setThreadGoal(
   if (status) params.status = status
   const payload = await callRpc<ThreadGoalSetResponse>('thread/goal/set', params)
   return payload.goal
+}
+
+export async function setThreadGoalBudget(threadId: string, tokenBudget: number | null): Promise<ThreadGoal> {
+  if (tokenBudget !== null && (!Number.isSafeInteger(tokenBudget) || tokenBudget < 1)) {
+    throw new Error('Enter a positive whole number')
+  }
+  // An omitted budget means unchanged, null explicitly clears the limit.
+  const { goal } = await callRpc<ThreadGoalSetResponse>('thread/goal/set', { threadId, origin: 'user', tokenBudget })
+  return goal
 }
 
 export async function clearThreadGoal(threadId: string): Promise<void> {
@@ -2275,9 +2284,19 @@ function normalizeThreadCwdFromPayload(payload: unknown): string {
 }
 
 function normalizeThreadModelFromPayload(payload: unknown): string {
-  if (!payload || typeof payload !== 'object') return ''
-  const model = (payload as Record<string, unknown>).model
-  return typeof model === 'string' ? model.trim() : ''
+  const record = asRecord(payload)
+  return readString(record?.model)?.trim() || readString(asRecord(record?.thread)?.model)?.trim() || ''
+}
+
+function threadModelPreferences(payload: unknown) {
+  const record = asRecord(payload)
+  const thread = asRecord(record?.thread)
+  const effort = normalizeReasoningEffort(record?.reasoningEffort ?? record?.effort ?? thread?.reasoningEffort)
+  const tier = record && 'serviceTier' in record ? record.serviceTier : thread?.serviceTier
+  return {
+    ...(effort ? { reasoningEffort: effort } : {}),
+    ...(tier === null || typeof tier === 'string' ? { serviceTier: tier } : {}),
+  }
 }
 
 function normalizeThreadModelProviderFromPayload(payload: unknown): string {
@@ -2515,6 +2534,56 @@ async function resolveCollaborationModeSettings(
   throw new Error(`${mode === 'plan' ? 'Plan' : 'Default'} mode requires an available model. Wait for models to load and try again.`)
 }
 
+function buildTurnInput(text: string, imageUrls: string[], skills: Array<{ name: string; path: string }>, fileAttachments: FileAttachmentParam[]) {
+  const localImageAttachments: FileAttachmentParam[] = []
+  for (const imageUrl of imageUrls) {
+    const localImagePath = extractLocalImagePathFromUrl(imageUrl.trim())
+    if (!localImagePath) continue
+    localImageAttachments.push({
+      label: fileNameFromPath(localImagePath),
+      path: localImagePath,
+      fsPath: localImagePath,
+    })
+  }
+  const allFileAttachments = [...fileAttachments, ...localImageAttachments]
+  const dedupedFileAttachments = allFileAttachments.filter((entry, index) =>
+    allFileAttachments.findIndex((candidate) => candidate.fsPath === entry.fsPath) === index)
+  const finalText = buildTextWithAttachments(text, dedupedFileAttachments)
+  const input: Array<Record<string, unknown>> = [{ type: 'text', text: finalText }]
+  for (const imageUrl of imageUrls) {
+    const normalizedUrl = imageUrl.trim()
+    if (!normalizedUrl) continue
+    const localImagePath = extractLocalImagePathFromUrl(normalizedUrl)
+    if (localImagePath) {
+      input.push({
+        type: 'localImage',
+        path: localImagePath,
+      })
+      continue
+    }
+    input.push({
+      type: 'image',
+      url: normalizedUrl,
+      image_url: normalizedUrl,
+    })
+  }
+  if (skills) {
+    for (const skill of skills) {
+      input.push({ type: 'skill', name: skill.name, path: skill.path })
+    }
+  }
+  const attachments = dedupedFileAttachments.map((f) => ({ label: f.label, path: f.path, fsPath: f.fsPath }))
+  return { input, attachments }
+}
+
+export async function steerThreadTurn(
+  threadId: string, expectedTurnId: string, text: string, imageUrls: string[],
+  skills: Array<{ name: string; path: string }>, fileAttachments: FileAttachmentParam[],
+): Promise<void> {
+  const { input } = buildTurnInput(text, imageUrls, skills, fileAttachments)
+  await callRpc('turn/steer', { threadId, expectedTurnId, input })
+}
+
 export async function startThreadTurn(
   threadId: string,
   text: string,
@@ -2524,52 +2593,15 @@ export async function startThreadTurn(
   skills?: Array<{ name: string; path: string }>,
   fileAttachments: FileAttachmentParam[] = [],
   collaborationMode?: CollaborationModeKind,
+  serviceTier?: string | null,
 ): Promise<string> {
   try {
     const normalizedModel = model?.trim() ?? ''
-    const localImageAttachments: FileAttachmentParam[] = []
-    for (const imageUrl of imageUrls) {
-      const localImagePath = extractLocalImagePathFromUrl(imageUrl.trim())
-      if (!localImagePath) continue
-      localImageAttachments.push({
-        label: fileNameFromPath(localImagePath),
-        path: localImagePath,
-        fsPath: localImagePath,
-      })
-    }
-    const allFileAttachments = [...fileAttachments, ...localImageAttachments]
-    const dedupedFileAttachments = allFileAttachments.filter((entry, index) =>
-      allFileAttachments.findIndex((candidate) => candidate.fsPath === entry.fsPath) === index)
-    const finalText = buildTextWithAttachments(text, dedupedFileAttachments)
-    const input: Array<Record<string, unknown>> = [{ type: 'text', text: finalText }]
-    for (const imageUrl of imageUrls) {
-      const normalizedUrl = imageUrl.trim()
-      if (!normalizedUrl) continue
-      const localImagePath = extractLocalImagePathFromUrl(normalizedUrl)
-      if (localImagePath) {
-        input.push({
-          type: 'localImage',
-          path: localImagePath,
-        })
-        continue
-      }
-      input.push({
-        type: 'image',
-        url: normalizedUrl,
-        image_url: normalizedUrl,
-      })
-    }
-    if (skills) {
-      for (const skill of skills) {
-        input.push({ type: 'skill', name: skill.name, path: skill.path })
-      }
-    }
-    const attachments = dedupedFileAttachments.map((f) => ({ label: f.label, path: f.path, fsPath: f.fsPath }))
-    const params: Record<string, unknown> = {
-      threadId,
-      input,
-    }
+    const { input, attachments } = buildTurnInput(text, imageUrls, skills ?? [], fileAttachments)
+    const params: Record<string, unknown> = { threadId, input }
     if (attachments.length > 0) params.attachments = attachments
+    if (normalizedModel) params.model = normalizedModel
+    if (serviceTier !== undefined) params.serviceTier = serviceTier
     if (normalizedModel) {
       params.model = normalizedModel
     }
@@ -2613,24 +2645,8 @@ export async function setDefaultModel(model: string): Promise<void> {
   await callRpc('setDefaultModel', { model })
 }
 
-export async function setCodexSpeedMode(mode: SpeedMode): Promise<void> {
-  const normalizedMode: SpeedMode = mode === 'fast' ? 'fast' : 'standard'
-  await callRpc('config/batchWrite', {
-    edits: [
-      {
-        keyPath: 'features.fast_mode',
-        value: true,
-        mergeStrategy: 'upsert',
-      },
-      {
-        keyPath: 'service_tier',
-        value: normalizedMode === 'fast' ? 'fast' : null,
-        mergeStrategy: normalizedMode === 'fast' ? 'upsert' : 'replace',
-      },
-    ],
-    filePath: null,
-    expectedVersion: null,
-  })
+export async function updateThreadModelSettings(threadId: string, settings: Partial<ModelSettings>): Promise<void> {
+  await callRpc('thread/settings/update', { threadId, ...settings })
 }
 
 export interface FreeModeStatus {
@@ -2718,6 +2734,35 @@ async function fetchProviderModelIds(providerId?: string): Promise<{ ids: string
   return null
 }
 
+let catalog: { expires: number; promise: Promise<ModelCapabilities[]> } | undefined
+
+export function invalidateModelCatalog(): void {
+  catalog = undefined
+}
+
+export function getModelCapabilities(): Promise<ModelCapabilities[]> {
+  if (catalog && catalog.expires > Date.now()) return catalog.promise
+  const promise = (async () => {
+    const rows: ModelCapabilities[] = []
+    const seen = new Set<string>()
+    let cursor: string | null = null
+    do {
+      const page: ModelListResponse = await callRpc('model/list', cursor ? { cursor } : {})
+      for (const row of page.data) {
+        const capabilities = parseModelCapabilities(row)
+        if (capabilities) rows.push(capabilities)
+      }
+      cursor = page.nextCursor
+      if (!cursor || seen.has(cursor)) break
+      seen.add(cursor)
+    } while (seen.size < 50)
+    return rows
+  })()
+  catalog = { promise, expires: Date.now() + 60_000 }
+  void promise.catch(() => { if (catalog?.promise === promise) invalidateModelCatalog() })
+  return promise
+}
+
 export async function getAvailableModelIds(options: { includeProviderModels?: boolean; requireProviderModels?: boolean; providerId?: string } = {}): Promise<string[]> {
   const shouldIncludeProviderModels = options.includeProviderModels !== false
   const providerModels = shouldIncludeProviderModels ? await fetchProviderModelIds(options.providerId) : null
@@ -2726,13 +2771,7 @@ export async function getAvailableModelIds(options: { includeProviderModels?: bo
     return providerModels?.ids ?? []
   }
 
-  const payload = await callRpc<ModelListResponse>('model/list', {})
-  const ids: string[] = []
-  for (const row of payload.data) {
-    const candidate = row.id || row.model
-    if (!candidate || ids.includes(candidate)) continue
-    ids.push(candidate)
-  }
+  const ids = [...new Set((await getModelCapabilities()).map(row => row.id))]
 
   if (!shouldIncludeProviderModels || !providerModels) return ids
 
@@ -3239,6 +3278,7 @@ function normalizeStoredQueuedMessage(value: unknown): StoredQueuedMessage | nul
     imageUrls,
     skills,
     fileAttachments,
+    ...normalizeQueuedSettings(record),
     collaborationMode: record.collaborationMode === 'plan' ? 'plan' : 'default',
     ...(typeof record.createdAtIso === 'string' ? { createdAtIso: record.createdAtIso } : {}),
     ...(typeof record.sourceClientId === 'string' ? { sourceClientId: record.sourceClientId } : {}),
@@ -3713,21 +3753,20 @@ export async function initializeReviewGit(cwd: string): Promise<void> {
 
 export async function startThreadReview(
   threadId: string,
-  scope: UiReviewScope,
-  workspaceView: UiReviewWorkspaceView,
-  baseBranch?: string | null,
-): Promise<void> {
-  const target = scope === 'baseBranch'
-    ? { type: 'baseBranch' as const, branch: (baseBranch ?? '').trim() }
-    : { type: 'uncommittedChanges' as const }
-  if (target.type === 'baseBranch' && !target.branch) {
-    throw new Error('Base branch is unavailable')
-  }
-  await callRpc('review/start', {
-    threadId,
-    target,
-    delivery: 'inline',
+  snapshot: Pick<UiReviewSnapshot, 'scope' | 'commitSha' | 'baseBranch'>,
+): Promise<string> {
+  const target = snapshot.scope === 'commit'
+    ? { type: 'commit', sha: snapshot.commitSha?.trim(), title: null }
+    : snapshot.scope === 'baseBranch'
+      ? { type: 'baseBranch', branch: snapshot.baseBranch?.trim() }
+      : { type: 'uncommittedChanges' }
+  if (target.type === 'baseBranch' && !target.branch) throw new Error('Base branch is unavailable')
+  if (target.type === 'commit' && !target.sha) throw new Error('Commit is unavailable')
+  const result = await callRpc<{ turn: { id: string }; reviewThreadId: string }>('review/start', {
+    threadId, target, delivery: 'inline',
   })
+  if (!result?.turn?.id || result.reviewThreadId !== threadId) throw new Error('Unexpected review response')
+  return result.turn.id
 }
 
 export async function getHomeDirectory(): Promise<string> {

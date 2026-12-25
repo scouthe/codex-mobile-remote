@@ -20,6 +20,9 @@ const gatewayMocks = vi.hoisted(() => ({
   getAccountRateLimits: vi.fn(),
   getAvailableCollaborationModes: vi.fn(),
   getAvailableModelIds: vi.fn(),
+  getModelCapabilities: vi.fn(),
+  invalidateModelCatalog: vi.fn(),
+  updateThreadModelSettings: vi.fn(),
   getCurrentModelConfig: vi.fn(),
   getPendingServerRequests: vi.fn(),
   getSkillsList: vi.fn(),
@@ -42,13 +45,13 @@ const gatewayMocks = vi.hoisted(() => ({
   resumeThread: vi.fn(),
   revertThreadFileChanges: vi.fn(),
   rollbackThread: vi.fn(),
-  setCodexSpeedMode: vi.fn(),
   setThreadGoal: vi.fn(),
   clearThreadGoal: vi.fn(),
   setThreadQueueState: vi.fn(),
   setWorkspaceRootsState: vi.fn(),
   startThread: vi.fn(),
   startThreadTurn: vi.fn(),
+  steerThreadTurn: vi.fn(),
   subscribeCodexNotifications: vi.fn(),
 }))
 
@@ -99,6 +102,8 @@ function installTestWindow(initialStorage: Record<string, string> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  gatewayMocks.getModelCapabilities.mockResolvedValue([])
+  gatewayMocks.updateThreadModelSettings.mockResolvedValue(undefined)
   cacheMocks.readAndroidConversationCache.mockResolvedValue(null)
   cacheMocks.isAndroidConversationCacheEnabled.mockReturnValue(false)
   gatewayMocks.getThreadFastDetail.mockRejectedValue(new Error('fast snapshot not configured in test'))
@@ -1813,14 +1818,14 @@ describe('live error overlay', () => {
     gatewayMocks.getSkillsList.mockResolvedValue([])
     gatewayMocks.getAccountRateLimits.mockResolvedValue(null)
     gatewayMocks.getCurrentModelConfig.mockResolvedValue({
-      model: 'gpt-5.5',
+      model: 'gpt-6.3-astra',
       providerId: '',
       reasoningEffort: 'medium',
       speedMode: 'standard',
     })
-    gatewayMocks.getAvailableModelIds.mockResolvedValue(['gpt-5.5'])
+    gatewayMocks.getAvailableModelIds.mockResolvedValue(['gpt-6.3-astra'])
     gatewayMocks.getThreadDetail.mockResolvedValue({
-      model: 'gpt-5.5',
+      model: 'gpt-6.3-astra',
       modelProvider: 'openai',
       messages: [],
       inProgress: true,
@@ -1842,6 +1847,7 @@ describe('live error overlay', () => {
       'queued-thread',
       expect.objectContaining({
         text: 'run after current task',
+        model: 'gpt-6.3-astra', effort: 'medium',
         status: 'queued',
         sourceClientId: expect.stringMatching(/^web-/),
         createdAtIso: expect.any(String),
@@ -1857,7 +1863,7 @@ describe('live error overlay', () => {
     installTestWindow()
     gatewayMocks.getPendingServerRequests.mockResolvedValue([])
     gatewayMocks.getThreadDetail.mockResolvedValue({
-      model: 'gpt-5.5',
+      model: 'gpt-6.3-astra',
       modelProvider: 'openai',
       messages: [],
       inProgress: true,
@@ -1865,7 +1871,7 @@ describe('live error overlay', () => {
       hasMoreOlder: false,
       turnIndexByTurnId: {},
     })
-    gatewayMocks.resumeThread.mockResolvedValue({ model: 'gpt-5.5', modelProvider: 'openai' })
+    gatewayMocks.resumeThread.mockResolvedValue({ model: 'gpt-6.3-astra', modelProvider: 'openai' })
     gatewayMocks.startThreadTurn.mockResolvedValue('turn-2')
     gatewayMocks.enqueueThreadMessage.mockResolvedValue({ inserted: true, queue: [] })
     gatewayMocks.setThreadQueueState.mockResolvedValue(undefined)
@@ -1875,7 +1881,7 @@ describe('live error overlay', () => {
     await state.loadMessages('stale-active-thread')
 
     gatewayMocks.getThreadLiveState.mockResolvedValue({
-      model: 'gpt-5.5',
+      model: 'gpt-6.3-astra',
       modelProvider: 'openai',
       messages: [],
       inProgress: false,
@@ -1901,7 +1907,7 @@ describe('live error overlay', () => {
     expect(gatewayMocks.getThreadLiveState).toHaveBeenCalledWith('stale-active-thread')
     expect(gatewayMocks.enqueueThreadMessage).not.toHaveBeenCalled()
     expect(gatewayMocks.startThreadTurn).toHaveBeenCalledWith(
-      'stale-active-thread', 'run while session is idle', [], 'gpt-5.5', 'medium', undefined, [], 'default',
+      'stale-active-thread', 'run while session is idle', [], 'gpt-6.3-astra', 'medium', undefined, [], 'default', undefined,
     )
   })
 
@@ -1969,23 +1975,22 @@ describe('live error overlay', () => {
     installTestWindow()
     gatewayMocks.getPendingServerRequests.mockResolvedValue([])
     gatewayMocks.getThreadDetail.mockResolvedValue({
-      model: 'gpt-5.5', modelProvider: 'openai', messages: [], inProgress: true,
+      model: 'gpt-6.3-astra', modelProvider: 'openai', messages: [], inProgress: true,
       activeTurnId: 'turn-1', hasMoreOlder: false, turnIndexByTurnId: {},
     })
     gatewayMocks.enqueueThreadMessage.mockResolvedValue({ inserted: true, queue: [{
       id: 'q-1', text: 'normal', imageUrls: [], skills: [], fileAttachments: [], collaborationMode: 'default',
     }] })
     gatewayMocks.startThreadTurn.mockResolvedValue('turn-2')
-    gatewayMocks.resumeThread.mockResolvedValue({ model: 'gpt-5.5', modelProvider: 'openai' })
+    gatewayMocks.resumeThread.mockResolvedValue({ model: 'gpt-6.3-astra', modelProvider: 'openai' })
     const state = useDesktopState()
     state.primeSelectedThread('operation-thread')
     await state.loadMessages('operation-thread')
     await state.sendTaskMessage('normal')
     expect(gatewayMocks.enqueueThreadMessage).toHaveBeenCalled()
     await state.steerTaskMessage('guide')
-    expect(gatewayMocks.startThreadTurn).toHaveBeenCalledWith(
-      'operation-thread', 'guide', [], 'gpt-5.5', 'medium', undefined, [], 'default',
-    )
+    expect(gatewayMocks.steerThreadTurn).toHaveBeenCalledWith('operation-thread', 'turn-1', 'guide', [], [], [])
+    expect(gatewayMocks.startThreadTurn).not.toHaveBeenCalled()
     expect(state.selectedTaskSnapshot.value?.state).toBe('steering')
   })
 
@@ -1993,11 +1998,11 @@ describe('live error overlay', () => {
     installTestWindow()
     gatewayMocks.getPendingServerRequests.mockResolvedValue([])
     gatewayMocks.getThreadDetail.mockResolvedValue({
-      model: 'gpt-5.5', modelProvider: 'openai', messages: [], inProgress: false,
+      model: 'gpt-6.3-astra', reasoningEffort: 'high', modelProvider: 'openai', messages: [], inProgress: false,
       activeTurnId: '', hasMoreOlder: false, turnIndexByTurnId: {},
     })
     gatewayMocks.resumeThread.mockResolvedValue({
-      model: 'gpt-5.5', modelProvider: 'openai', messages: [], inProgress: false,
+      model: 'gpt-6.3-astra', reasoningEffort: 'high', modelProvider: 'openai', messages: [], inProgress: false,
       activeTurnId: '', hasMoreOlder: false, turnIndexByTurnId: {},
     })
     gatewayMocks.startThreadTurn.mockRejectedValue(new CodexApiError(
@@ -2018,7 +2023,7 @@ describe('live error overlay', () => {
     expect(gatewayMocks.enqueueThreadMessage).toHaveBeenCalledWith(
       'shared-writer-thread',
       expect.objectContaining({
-        text: 'send after desktop task',
+        text: 'send after desktop task', model: 'gpt-6.3-astra', effort: 'high',
         status: 'queued',
         sourceClientId: expect.stringMatching(/^web-/),
       }),
@@ -2052,10 +2057,10 @@ describe('live error overlay', () => {
     installTestWindow()
     gatewayMocks.getPendingServerRequests.mockResolvedValue([])
     gatewayMocks.getThreadDetail.mockResolvedValue({
-      model: 'gpt-5.5', modelProvider: 'openai', messages: [], inProgress: false,
+      model: 'gpt-6.3-astra', reasoningEffort: 'high', modelProvider: 'openai', messages: [], inProgress: false,
       activeTurnId: '', hasMoreOlder: false, turnIndexByTurnId: {},
     })
-    gatewayMocks.resumeThread.mockResolvedValue({ model: 'gpt-5.5', modelProvider: 'openai' })
+    gatewayMocks.resumeThread.mockResolvedValue({ model: 'gpt-6.3-astra', reasoningEffort: 'high', modelProvider: 'openai' })
     gatewayMocks.startThreadTurn.mockRejectedValueOnce(new Error('HTTP 503 service unavailable'))
 
     const state = useDesktopState()
@@ -2070,9 +2075,11 @@ describe('live error overlay', () => {
     await state.loadMessages('retry-after-idle-thread', { force: true })
     expect(state.selectedTurnRetryState.value).toMatchObject({ threadId: 'retry-after-idle-thread' })
 
+    state.setSelectedReasoningEffort('low')
     gatewayMocks.startThreadTurn.mockResolvedValueOnce('turn-retry')
     await state.retrySelectedThreadNow('retry-after-idle-thread')
     expect(gatewayMocks.startThreadTurn).toHaveBeenCalledTimes(2)
+    expect(gatewayMocks.startThreadTurn.mock.calls[1].slice(3, 5)).toEqual(['gpt-6.3-astra', 'high'])
   })
 
   it('uses the shared live turn id when stopping an externally-owned task', async () => {
@@ -2394,6 +2401,31 @@ describe.sequential('pending request state hydration', () => {
     expect(state.selectedTaskSnapshot.value?.activeRequest).toBeNull()
   })
 
+  it('recovers string IDs, lets nonblocking questions coexist with an active turn and handles remote answers', async () => {
+    installTestWindow()
+    gatewayMocks.getThreadGroupsPage.mockImplementation(() => new Promise(() => {}))
+    const request = { id: 'ask:0', requestKey: 'unique', method: 'item/tool/requestUserInput', params: {
+      threadId: 'q', turnId: 'a', isBlocking: false, questions: [{ id: 'color', question: 'Which color?' }],
+    } }
+    gatewayMocks.getPendingServerRequests.mockResolvedValue([request])
+    const state = useDesktopState()
+    state.primeSelectedThread('q')
+    state.startPolling()
+    const emit = gatewayMocks.subscribeCodexNotifications.mock.calls.at(-1)![0]
+    await vi.waitFor(() => expect(state.selectedThreadServerRequests.value[0]?.id).toBe('ask:0'))
+    emit({ method: 'turn/started', params: { threadId: 'q', turn: { id: 'a' } } })
+    emit({ method: 'server/request', params: request })
+    expect(state.selectedTaskSnapshot.value?.state).not.toBe('waiting_user_input')
+    expect(state.selectedTaskSnapshot.value?.activeRequest).toBeNull()
+    emit({ method: 'server/request', params: { ...request, id: 0, params: { ...request.params, isBlocking: true } } })
+    expect(state.selectedTaskSnapshot.value?.state).toBe('waiting_user_input')
+    emit({ method: 'serverRequest/resolved', params: { threadId: 'q', requestId: 0 } })
+    expect(state.selectedThreadServerRequests.value.map(r => r.id)).toEqual(['ask:0'])
+    await state.respondToPendingServerRequest({ id: 'ask:0', result: { answers: { color: { answers: ['Blue'] } } } })
+    expect(gatewayMocks.replyToServerRequest).toHaveBeenCalledWith('ask:0', expect.objectContaining({ requestKey: 'unique' }))
+    state.stopPolling()
+  })
+
   it('does not resurrect a resolved request from a stale reconnect response', async () => {
     installTestWindow()
     let notificationHandler: (notification: { method: string; params?: unknown }) => void = () => {}
@@ -2555,27 +2587,133 @@ describe.sequential('pending request state hydration', () => {
 })
 
 describe('provider model selection', () => {
+  it('does not send with an old configured model when no eligible model is offered', async () => {
+    installTestWindow()
+    gatewayMocks.getThreadGroupsPage.mockResolvedValue({ groups: [], nextCursor: null })
+    gatewayMocks.getCurrentModelConfig.mockResolvedValue({
+      model: 'gpt-6.2-astra', providerId: 'custom', reasoningEffort: 'persistent', speedMode: 'standard',
+    })
+    gatewayMocks.getAvailableModelIds.mockResolvedValue(['gpt-5.5', 'gpt-6.2-astra', 'big-pickle'])
+    const state = useDesktopState()
+    await state.refreshAll({ includeSelectedThreadMessages: false, awaitAncillaryRefreshes: true })
+    expect(state.availableModelIds.value).toEqual([])
+    expect(await state.sendMessageToNewThread('hello', '/tmp')).toBe('')
+    expect(gatewayMocks.startThread).not.toHaveBeenCalled()
+  })
+
+  it('uses explicit model capabilities, restores prior effort and isolates Desktop updates by thread', async () => {
+    installTestWindow()
+    const astra = 'gpt-6.3-astra'
+    const sol = 'gpt-6.2-sol'
+    gatewayMocks.getThreadGroupsPage.mockResolvedValue({ groups: [], nextCursor: null })
+    gatewayMocks.getAvailableModelIds.mockResolvedValue(['gpt-6.2-astra', sol, 'gpt-5.5', astra, 'third-party'])
+    gatewayMocks.getModelCapabilities.mockResolvedValue([
+      { id: astra, efforts: ['low', 'xhigh', 'max', 'ultra', 'persistent'], fastTier: 'priority' },
+      { id: sol, efforts: ['low', 'xhigh', 'ultra'] },
+    ])
+    gatewayMocks.getCurrentModelConfig.mockResolvedValue({
+      model: astra, providerId: 'custom', reasoningEffort: 'xhigh', speedMode: 'standard',
+    })
+    const state = useDesktopState()
+    await state.refreshAll({ includeSelectedThreadMessages: false, awaitAncillaryRefreshes: true })
+    expect(state.availableModelIds.value).toEqual([astra, sol])
+    state.setSelectedReasoningEffort('persistent')
+    expect(state.selectedReasoningEffort.value).toBe('persistent')
+    state.setSelectedReasoningEffort('persistent')
+    expect(state.selectedReasoningEffort.value).toBe('xhigh')
+    expect(gatewayMocks.updateThreadModelSettings).not.toHaveBeenCalled()
+    state.primeSelectedThread('a')
+    state.setSelectedReasoningEffort('persistent')
+    await state.updateSelectedSpeedMode('fast')
+    expect(gatewayMocks.updateThreadModelSettings.mock.calls).toEqual([
+      ['a', { model: astra, effort: 'persistent' }],
+      ['a', { serviceTier: 'priority' }],
+    ])
+    state.primeSelectedThread('b')
+    expect(state.selectedReasoningEffort.value).toBe('xhigh')
+    state.startPolling()
+    const emit = gatewayMocks.subscribeCodexNotifications.mock.calls.at(-1)![0]
+    emit({ method: 'thread/settings/updated', params: { threadId: 'b', threadSettings: {
+      model: sol, effort: 'ultra', serviceTier: null,
+    } } })
+    expect(state.readSettings('b')).toEqual({ model: sol, effort: 'ultra', serviceTier: null })
+    state.setSelectedReasoningEffort('persistent')
+    expect(state.selectedReasoningEffort.value).toBe('ultra')
+    state.primeSelectedThread('a')
+    expect(state.selectedReasoningEffort.value).toBe('persistent')
+    state.setSelectedModelId(sol)
+    expect(state.readSettings('a')).toEqual({ model: sol, effort: 'xhigh', serviceTier: null })
+    state.stopPolling()
+  })
+
+  it('keeps the confirmed speed on failure, scopes pending writes, and never overwrites newer Desktop changes', async () => {
+    installTestWindow()
+    const model = 'gpt-6.3-astra'
+    gatewayMocks.getThreadGroupsPage.mockResolvedValue({ groups: [], nextCursor: null })
+    gatewayMocks.getAvailableModelIds.mockResolvedValue([model])
+    gatewayMocks.getModelCapabilities.mockResolvedValue([{ id: model, efforts: ['high', 'ultra'], fastTier: 'priority' }])
+    gatewayMocks.getCurrentModelConfig.mockResolvedValue({
+      model, providerId: 'custom', reasoningEffort: 'high', speedMode: 'fast',
+    })
+    const state = useDesktopState()
+    await state.refreshAll({ includeSelectedThreadMessages: false, awaitAncillaryRefreshes: true })
+    await state.updateSelectedSpeedMode('standard')
+    expect(state.readSettings('').serviceTier).toBeNull()
+    expect(gatewayMocks.updateThreadModelSettings).not.toHaveBeenCalled()
+
+    state.primeSelectedThread('a')
+    const write = gatewayMocks.updateThreadModelSettings
+    let reject!: () => void
+    write.mockImplementationOnce(() => new Promise((_, fail) => { reject = () => fail(new Error('offline')) }))
+    const pending = state.updateSelectedSpeedMode('standard')
+    await state.updateSelectedSpeedMode('standard')
+    expect(write).toHaveBeenCalledExactlyOnceWith('a', { serviceTier: null })
+    expect(state.speedStatusForThread('a')).toBe('saving')
+    expect(state.selectedSpeedMode.value).toBe('fast')
+    state.primeSelectedThread('b')
+    expect(state.isUpdatingSpeedMode.value).toBe(false)
+    reject()
+    await pending
+    expect(state.speedStatusForThread('b')).toBe('idle')
+    expect(state.speedStatusForThread('a')).toBe('failed')
+    expect(state.readSettings('a').serviceTier).toBe('priority')
+
+    state.primeSelectedThread('a')
+    await state.updateSelectedSpeedMode('standard')
+    expect(state.speedStatusForThread('a')).toBe('idle')
+    expect(state.selectedSpeedMode.value).toBe('standard')
+    state.startPolling()
+    const emit = gatewayMocks.subscribeCodexNotifications.mock.calls.at(-1)![0]
+    const switching = state.updateSelectedSpeedMode('fast')
+    emit({ method: 'thread/settings/updated', params: {
+      threadId: 'a', threadSettings: { model, effort: 'ultra', serviceTier: null },
+    } })
+    await switching
+    expect(state.readSettings('a')).toEqual({ model, effort: 'ultra', serviceTier: null })
+    state.stopPolling()
+  })
+
   it('ignores global selected-model localStorage when OpenCode Zen is the active provider', async () => {
     installTestWindow({
       'codex-web-local.selected-model-by-context.v1': JSON.stringify({
         '__new-thread__': 'gpt-5.5',
       }),
-      'codex-web-local.selected-model-id.v1': 'gpt-5.5',
+      'codex-web-local.selected-model-id.v1': 'gpt-6.3-astra',
     })
     gatewayMocks.getThreadGroupsPage.mockResolvedValue({ groups: [], nextCursor: null })
     gatewayMocks.getAvailableCollaborationModes.mockResolvedValue([{ value: 'default', label: 'Default' }])
     gatewayMocks.getSkillsList.mockResolvedValue([])
     gatewayMocks.getAccountRateLimits.mockResolvedValue(null)
     gatewayMocks.getCurrentModelConfig.mockResolvedValue({
-      model: 'big-pickle',
+      model: 'gpt-6.3-astra',
       providerId: 'opencode-zen',
       reasoningEffort: 'medium',
       speedMode: 'standard',
     })
     gatewayMocks.getAvailableModelIds.mockResolvedValue([
-      'big-pickle',
+      'gpt-6.3-astra',
       'deepseek-v4-flash-free',
-      'ring-2.6-1t-free',
+      'gpt-6.2-sol',
     ])
 
     const state = useDesktopState()
@@ -2587,14 +2725,13 @@ describe('provider model selection', () => {
       providerId: 'opencode-zen',
     })
     expect(state.availableModelIds.value).toEqual([
-      'big-pickle',
-      'deepseek-v4-flash-free',
-      'ring-2.6-1t-free',
+      'gpt-6.3-astra',
+      'gpt-6.2-sol',
     ])
-    expect(state.selectedModelId.value).toBe('big-pickle')
-    expect(state.readModelIdForThread('').trim()).toBe('big-pickle')
+    expect(state.selectedModelId.value).toBe('gpt-6.3-astra')
+    expect(state.readModelIdForThread('').trim()).toBe('gpt-6.3-astra')
     expect(JSON.parse(window.localStorage.getItem('codex-web-local.selected-model-by-context.v1') ?? '{}')).toEqual({
-      '__new-thread-provider__::opencode-zen': 'big-pickle',
+      '__new-thread-provider__::opencode-zen': 'gpt-6.3-astra',
     })
     expect(window.localStorage.getItem('codex-web-local.selected-model-id.v1')).toBe(null)
   })
@@ -2602,7 +2739,7 @@ describe('provider model selection', () => {
   it('restores a valid provider-scoped OpenCode Zen selected model from localStorage', async () => {
     installTestWindow({
       'codex-web-local.selected-model-by-context.v1': JSON.stringify({
-        '__new-thread-provider__::opencode-zen': 'ring-2.6-1t-free',
+        '__new-thread-provider__::opencode-zen': 'gpt-6.2-sol',
       }),
     })
     gatewayMocks.getThreadGroupsPage.mockResolvedValue({ groups: [], nextCursor: null })
@@ -2610,29 +2747,28 @@ describe('provider model selection', () => {
     gatewayMocks.getSkillsList.mockResolvedValue([])
     gatewayMocks.getAccountRateLimits.mockResolvedValue(null)
     gatewayMocks.getCurrentModelConfig.mockResolvedValue({
-      model: 'big-pickle',
+      model: 'gpt-6.3-astra',
       providerId: 'opencode-zen',
       reasoningEffort: 'medium',
       speedMode: 'standard',
     })
     gatewayMocks.getAvailableModelIds.mockResolvedValue([
-      'big-pickle',
+      'gpt-6.3-astra',
       'deepseek-v4-flash-free',
-      'ring-2.6-1t-free',
+      'gpt-6.2-sol',
     ])
 
     const state = useDesktopState()
     await state.refreshAll({ includeSelectedThreadMessages: false, awaitAncillaryRefreshes: true })
 
     expect(state.availableModelIds.value).toEqual([
-      'big-pickle',
-      'deepseek-v4-flash-free',
-      'ring-2.6-1t-free',
+      'gpt-6.3-astra',
+      'gpt-6.2-sol',
     ])
-    expect(state.selectedModelId.value).toBe('ring-2.6-1t-free')
-    expect(state.readModelIdForThread('').trim()).toBe('ring-2.6-1t-free')
+    expect(state.selectedModelId.value).toBe('gpt-6.2-sol')
+    expect(state.readModelIdForThread('').trim()).toBe('gpt-6.2-sol')
     expect(JSON.parse(window.localStorage.getItem('codex-web-local.selected-model-by-context.v1') ?? '{}')).toEqual({
-      '__new-thread-provider__::opencode-zen': 'ring-2.6-1t-free',
+      '__new-thread-provider__::opencode-zen': 'gpt-6.2-sol',
     })
   })
 
@@ -2647,24 +2783,24 @@ describe('provider model selection', () => {
     gatewayMocks.getSkillsList.mockResolvedValue([])
     gatewayMocks.getAccountRateLimits.mockResolvedValue(null)
     gatewayMocks.getCurrentModelConfig.mockResolvedValue({
-      model: 'gpt-5.5',
+      model: 'gpt-6.3-astra',
       providerId: '',
       reasoningEffort: 'medium',
       speedMode: 'standard',
     })
     gatewayMocks.getAvailableModelIds.mockResolvedValue([
-      'gpt-5.5',
-      'gpt-5.4-mini',
+      'gpt-6.3-astra',
+      'gpt-6.2-sol',
     ])
 
     const state = useDesktopState()
     await state.refreshAll({ includeSelectedThreadMessages: false, awaitAncillaryRefreshes: true })
 
-    expect(state.selectedModelId.value).toBe('gpt-5.5')
-    expect(state.readModelIdForThread('').trim()).toBe('gpt-5.5')
+    expect(state.selectedModelId.value).toBe('gpt-6.3-astra')
+    expect(state.readModelIdForThread('').trim()).toBe('gpt-6.3-astra')
     expect(JSON.parse(window.localStorage.getItem('codex-web-local.selected-model-by-context.v1') ?? '{}')).toEqual({
       '__new-thread-provider__::openrouter-free': 'openrouter/free',
-      '__new-thread-provider__::codex': 'gpt-5.5',
+      '__new-thread-provider__::codex': 'gpt-6.3-astra',
     })
   })
 
@@ -2679,28 +2815,28 @@ describe('provider model selection', () => {
     gatewayMocks.getSkillsList.mockResolvedValue([])
     gatewayMocks.getAccountRateLimits.mockResolvedValue(null)
     gatewayMocks.getCurrentModelConfig.mockResolvedValue({
-      model: 'gpt-5.5',
+      model: 'gpt-6.3-astra',
       providerId: '',
       reasoningEffort: 'medium',
       speedMode: 'standard',
     })
     gatewayMocks.getAvailableModelIds.mockResolvedValue([
-      'gpt-5.5',
-      'gpt-5.4-mini',
+      'gpt-6.3-astra',
+      'gpt-6.2-sol',
     ])
 
     const state = useDesktopState()
     await state.refreshAll({ includeSelectedThreadMessages: false, awaitAncillaryRefreshes: true })
 
     expect(state.availableModelIds.value).toEqual([
-      'gpt-5.5',
-      'gpt-5.4-mini',
+      'gpt-6.3-astra',
+      'gpt-6.2-sol',
     ])
     expect(state.availableModelIds.value).not.toContain('big-pickle')
-    expect(state.selectedModelId.value).toBe('gpt-5.5')
-    expect(state.readModelIdForThread('').trim()).toBe('gpt-5.5')
+    expect(state.selectedModelId.value).toBe('gpt-6.3-astra')
+    expect(state.readModelIdForThread('').trim()).toBe('gpt-6.3-astra')
     expect(JSON.parse(window.localStorage.getItem('codex-web-local.selected-model-by-context.v1') ?? '{}')).toEqual({
-      '__new-thread-provider__::codex': 'gpt-5.5',
+      '__new-thread-provider__::codex': 'gpt-6.3-astra',
     })
   })
 
@@ -2714,19 +2850,19 @@ describe('provider model selection', () => {
     gatewayMocks.getSkillsList.mockResolvedValue([])
     gatewayMocks.getAccountRateLimits.mockResolvedValue(null)
     gatewayMocks.getCurrentModelConfig.mockResolvedValue({
-      model: 'gpt-5.4-mini',
+      model: 'gpt-6.2-sol',
       providerId: '',
       reasoningEffort: 'medium',
       speedMode: 'standard',
     })
     gatewayMocks.getAvailableModelIds.mockImplementation(async (options?: { providerId?: string }) => {
       if (options?.providerId === 'opencode-zen') {
-        return ['big-pickle', 'ring-2.6-1t-free']
+        return ['gpt-6.3-astra', 'gpt-6.2-sol']
       }
-      return ['gpt-5.5', 'gpt-5.4-mini']
+      return ['gpt-6.3-astra', 'gpt-6.2-sol']
     })
     gatewayMocks.getThreadDetail.mockResolvedValue({
-      model: 'gpt-5.4-mini',
+      model: 'big-pickle',
       modelProvider: 'opencode_zen',
       messages: [],
       inProgress: false,
@@ -2746,12 +2882,12 @@ describe('provider model selection', () => {
       providerId: 'opencode-zen',
     })
     expect(state.availableModelIds.value).toEqual([
-      'big-pickle',
-      'ring-2.6-1t-free',
+      'gpt-6.3-astra',
+      'gpt-6.2-sol',
     ])
-    expect(state.selectedModelId.value).toBe('big-pickle')
-    expect(state.readModelIdForThread('legacy-zen-thread')).toBe('big-pickle')
-    expect(state.readModelIdForThread('')).toBe('gpt-5.4-mini')
+    expect(state.selectedModelId.value).toBe('gpt-6.3-astra')
+    expect(state.readModelIdForThread('legacy-zen-thread')).toBe('gpt-6.3-astra')
+    expect(state.readModelIdForThread('')).toBe('gpt-6.2-sol')
   })
 
   it('loads provider models for a selected provider-backed thread during scheduled refreshes', async () => {
@@ -2770,19 +2906,19 @@ describe('provider model selection', () => {
     gatewayMocks.getSkillsList.mockResolvedValue([])
     gatewayMocks.getAccountRateLimits.mockResolvedValue(null)
     gatewayMocks.getCurrentModelConfig.mockResolvedValue({
-      model: 'gpt-5.4-mini',
+      model: 'gpt-6.2-sol',
       providerId: '',
       reasoningEffort: 'medium',
       speedMode: 'standard',
     })
     gatewayMocks.getAvailableModelIds.mockImplementation(async (options?: { providerId?: string }) => {
       if (options?.providerId === 'opencode-zen') {
-        return ['big-pickle', 'ring-2.6-1t-free']
+        return ['gpt-6.3-astra', 'gpt-6.2-sol']
       }
-      return ['gpt-5.5', 'gpt-5.4-mini']
+      return ['gpt-6.3-astra', 'gpt-6.2-sol']
     })
     gatewayMocks.getThreadDetail.mockResolvedValue({
-      model: 'gpt-5.4-mini',
+      model: 'big-pickle',
       modelProvider: 'opencode_zen',
       messages: [],
       inProgress: false,
@@ -2802,8 +2938,8 @@ describe('provider model selection', () => {
       requireProviderModels: true,
       providerId: 'opencode-zen',
     })
-    expect(state.availableModelIds.value).toEqual(['big-pickle', 'ring-2.6-1t-free'])
-    expect(state.selectedModelId.value).toBe('big-pickle')
+    expect(state.availableModelIds.value).toEqual(['gpt-6.3-astra', 'gpt-6.2-sol'])
+    expect(state.selectedModelId.value).toBe('gpt-6.3-astra')
   })
 
   it('captures the active provider when creating a new thread', async () => {
@@ -2813,21 +2949,21 @@ describe('provider model selection', () => {
     gatewayMocks.getSkillsList.mockResolvedValue([])
     gatewayMocks.getAccountRateLimits.mockResolvedValue(null)
     gatewayMocks.getCurrentModelConfig.mockResolvedValue({
-      model: 'gpt-5.5',
+      model: 'gpt-6.3-astra',
       providerId: '',
       reasoningEffort: 'medium',
       speedMode: 'standard',
     })
-    gatewayMocks.getAvailableModelIds.mockResolvedValue(['gpt-5.5', 'gpt-5.4-mini'])
+    gatewayMocks.getAvailableModelIds.mockResolvedValue(['gpt-6.3-astra', 'gpt-6.2-sol'])
     gatewayMocks.startThread.mockResolvedValue({
       threadId: 'codex-thread',
-      model: 'gpt-5.5',
+      model: 'gpt-6.3-astra',
       modelProvider: 'openai',
     })
     gatewayMocks.generateThreadTitle.mockResolvedValue('Paper summary')
     gatewayMocks.startThreadTurn.mockResolvedValue('turn-1')
     gatewayMocks.getThreadDetail.mockResolvedValue({
-      model: 'gpt-5.5',
+      model: 'gpt-6.3-astra',
       modelProvider: 'openai',
       messages: [
         {
@@ -2850,18 +2986,19 @@ describe('provider model selection', () => {
       expect(gatewayMocks.renameThread).toHaveBeenCalledWith('codex-thread', 'Paper summary')
     })
 
-    expect(gatewayMocks.startThread).toHaveBeenCalledWith('/tmp/project', 'gpt-5.5')
+    expect(gatewayMocks.startThread).toHaveBeenCalledWith('/tmp/project', 'gpt-6.3-astra')
     expect(gatewayMocks.startThreadTurn).toHaveBeenCalledWith(
       'codex-thread',
       'hi',
       [],
-      'gpt-5.5',
+      'gpt-6.3-astra',
       'medium',
       undefined,
       [],
       'default',
+      undefined,
     )
-    expect(state.readModelIdForThread('codex-thread')).toBe('gpt-5.5')
+    expect(state.readModelIdForThread('codex-thread')).toBe('gpt-6.3-astra')
     expect(state.messages.value.some((message) => (
       message.role === 'user' &&
       message.text === 'hi' &&
@@ -2897,20 +3034,20 @@ describe('provider model selection', () => {
     gatewayMocks.getSkillsList.mockResolvedValue([])
     gatewayMocks.getAccountRateLimits.mockResolvedValue(null)
     gatewayMocks.getCurrentModelConfig.mockResolvedValue({
-      model: 'gpt-5.4-mini',
+      model: 'gpt-6.2-sol',
       providerId: '',
       reasoningEffort: 'medium',
       speedMode: 'standard',
     })
-    gatewayMocks.getAvailableModelIds.mockResolvedValue(['gpt-5.5', 'gpt-5.4-mini'])
+    gatewayMocks.getAvailableModelIds.mockResolvedValue(['gpt-6.3-astra', 'gpt-6.2-sol'])
     gatewayMocks.startThread.mockResolvedValue({
       threadId: 'mini-thread',
-      model: 'gpt-5.4-mini',
+      model: 'gpt-6.2-sol',
       modelProvider: 'openai',
     })
     gatewayMocks.startThreadTurn.mockResolvedValue('turn-1')
     gatewayMocks.getThreadDetail.mockResolvedValue({
-      model: 'gpt-5.4-mini',
+      model: 'gpt-6.2-sol',
       modelProvider: 'openai',
       messages: [
         {
@@ -2964,12 +3101,12 @@ describe('provider model selection', () => {
     gatewayMocks.getSkillsList.mockResolvedValue([])
     gatewayMocks.getAccountRateLimits.mockResolvedValue(null)
     gatewayMocks.getCurrentModelConfig.mockResolvedValue({
-      model: 'gpt-5.5',
+      model: 'gpt-6.3-astra',
       providerId: '',
       reasoningEffort: 'medium',
       speedMode: 'standard',
     })
-    gatewayMocks.getAvailableModelIds.mockResolvedValue(['gpt-5.5', 'gpt-5.4-mini'])
+    gatewayMocks.getAvailableModelIds.mockResolvedValue(['gpt-6.3-astra', 'gpt-6.2-sol'])
     gatewayMocks.getThreadDetail.mockRejectedValue(new Error('thread not found'))
 
     const state = useDesktopState()
@@ -2980,8 +3117,8 @@ describe('provider model selection', () => {
     })
 
     expect(state.selectedLiveOverlay.value?.errorText).toContain('thread not found')
-    expect(state.availableModelIds.value).toEqual(['gpt-5.5', 'gpt-5.4-mini'])
-    expect(state.selectedModelId.value).toBe('gpt-5.5')
+    expect(state.availableModelIds.value).toEqual(['gpt-6.3-astra', 'gpt-6.2-sol'])
+    expect(state.selectedModelId.value).toBe('gpt-6.3-astra')
 
     await state.ensureThreadMessagesLoaded('missing-thread', { silent: true })
     await state.loadMessages('missing-thread')

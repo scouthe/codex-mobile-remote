@@ -312,6 +312,7 @@ describe('shared thread observer HTTP path', () => {
           id: 'shared-thread',
           path: sessionPath,
           status: { type: 'notLoaded' },
+          model: 'gpt-6.3-astra', reasoningEffort: 'persistent',
           turns: [],
         }],
       },
@@ -340,7 +341,8 @@ describe('shared thread observer HTTP path', () => {
 
       expect(response.status).toBe(200)
       const payload = await response.json() as { result?: { data?: Array<Record<string, unknown>> } }
-      expect(payload.result?.data?.[0]).toMatchObject({
+      expect(payload.result?.data?.find(row => row.id === 'shared-thread')).toMatchObject({
+        model: 'gpt-6.3-astra', reasoningEffort: 'persistent',
         inProgress: true,
         status: { type: 'inProgress' },
       })

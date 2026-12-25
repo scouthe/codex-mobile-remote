@@ -87,6 +87,13 @@
       </div>
     </div>
 
+    <AiReview
+      v-if="snapshot?.isGitRepo"
+      :review="review" :snapshot="snapshot"
+      :disabled="isThreadInProgress || isLoadingSnapshot || isApplyingAction || !!snapshotError"
+      @locate="locateFinding" @fix="$emit('fix', $event)"
+    />
+
     <div v-if="reviewBannerText" class="review-pane-banner" :class="{ 'is-error': reviewBannerIsError }">
       {{ reviewBannerText }}
     </div>
@@ -195,7 +202,7 @@
             @pointerdown="onResizerPointerDown"
           ></div>
 
-          <section class="review-pane-diff">
+          <section ref="diffPane" class="review-pane-diff">
             <template v-if="selectedFile">
               <div class="review-pane-file-header">
                 <div class="review-pane-file-header-main">
@@ -258,6 +265,7 @@
                       :key="line.key"
                       class="review-pane-line"
                       :data-kind="line.kind"
+                      :data-finding="highlighted?.file === selectedFile.id && line.newLine !== null && line.newLine >= highlighted.start && line.newLine <= highlighted.end"
                     >
                       <span class="review-pane-line-number">{{ line.oldLine ?? '' }}</span>
                       <span class="review-pane-line-number">{{ line.newLine ?? '' }}</span>
@@ -331,13 +339,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import type { useThreadReview } from '../../composables/useThreadReview'
+import AiReview from './AiReview.vue'
 import {
   applyReviewAction,
   getReviewSnapshot,
   initializeReviewGit,
-  subscribeCodexNotifications,
-  type RpcNotification,
 } from '../../api/codexGateway'
 import { useMobile } from '../../composables/useMobile'
 import { useUiLanguage } from '../../composables/useUiLanguage'
@@ -348,6 +356,7 @@ import type {
   UiReviewWorkspaceView,
   UiReviewFile,
   UiReviewHunk,
+  UiReviewFinding,
 } from '../../types/codex'
 import IconTablerX from '../icons/IconTablerX.vue'
 import ComposerDropdown from './ComposerDropdown.vue'
@@ -356,12 +365,14 @@ const props = defineProps<{
   threadId: string
   cwd: string
   isThreadInProgress: boolean
+  review: ReturnType<typeof useThreadReview>
   initialFilePath?: string
   commitSha?: string
 }>()
 
 defineEmits<{
   close: []
+  fix: [prompt: string]
 }>()
 
 const { isMobile } = useMobile()
@@ -380,8 +391,9 @@ const isApplyingAction = ref(false)
 const isInitializingGit = ref(false)
 const snapshotError = ref('')
 const reviewError = ref('')
-const reviewStatusLabel = ref('')
-let stopNotifications: (() => void) | null = null
+const diffPane = ref<HTMLElement | null>(null)
+const highlighted = ref<{ file: string; start: number; end: number } | null>(null)
+let snapshotRevision = 0
 let stopResizeTracking: (() => void) | null = null
 
 type ReviewTreeFolderNode = {
@@ -510,7 +522,6 @@ const hunkActions = computed(() => {
 const reviewBannerText = computed(() => (
   reviewError.value
   || snapshotError.value
-  || reviewStatusLabel.value
 ))
 const reviewBannerIsError = computed(() => Boolean(reviewError.value || snapshotError.value))
 const REVIEW_FILE_LIST_WIDTH_KEY = 'codex-web-local.review-pane-file-list-width.v1'
@@ -726,15 +737,10 @@ function formatOperation(operation: string): string {
   return 'Modified'
 }
 
-function extractNotificationThreadId(notification: RpcNotification): string {
-  const params = notification.params !== null && typeof notification.params === 'object' && !Array.isArray(notification.params)
-    ? notification.params as Record<string, unknown>
-    : null
-  return typeof params?.threadId === 'string' ? params.threadId : ''
-}
-
 async function loadSnapshot(): Promise<void> {
   if (!props.cwd.trim()) return
+  const revision = ++snapshotRevision
+  highlighted.value = null
   isLoadingSnapshot.value = true
   snapshotError.value = ''
   try {
@@ -747,6 +753,7 @@ async function loadSnapshot(): Promise<void> {
       desiredBaseBranch || null,
       desiredCommitSha || null,
     )
+    if (revision !== snapshotRevision) return
     if (nextSnapshot.baseBranchOptions.length > 0) {
       const normalizedBaseBranch = nextSnapshot.baseBranch ?? nextSnapshot.baseBranchOptions[0] ?? ''
       if (selectedBaseBranch.value !== normalizedBaseBranch) {
@@ -766,13 +773,15 @@ async function loadSnapshot(): Promise<void> {
       selectedHunkId.value = nextSnapshot.files[0]?.hunks[0]?.id ?? ''
     }
   } catch (error) {
+    if (revision !== snapshotRevision) return
     snapshotError.value = error instanceof Error ? error.message : 'Failed to load review snapshot'
   } finally {
-    isLoadingSnapshot.value = false
+    if (revision === snapshotRevision) isLoadingSnapshot.value = false
   }
 }
 
 async function reloadAll(): Promise<void> {
+  void props.review.refresh()
   await loadSnapshot()
 }
 
@@ -843,24 +852,26 @@ async function initializeGit(): Promise<void> {
   }
 }
 
-function handleNotification(notification: RpcNotification): void {
-  if (extractNotificationThreadId(notification) !== props.threadId) return
-  const params = notification.params !== null && typeof notification.params === 'object' && !Array.isArray(notification.params)
-    ? notification.params as Record<string, unknown>
-    : null
-  const item = params?.item !== null && typeof params?.item === 'object' && !Array.isArray(params.item)
-    ? params.item as Record<string, unknown>
-    : null
-  const itemType = typeof item?.type === 'string' ? item.type : ''
-
-  if (notification.method === 'item/started' && itemType === 'enteredReviewMode') {
-    reviewStatusLabel.value = typeof item?.review === 'string' ? item.review : 'Review in progress'
+async function locateFinding(finding: UiReviewFinding) {
+  const file = findFileByPath(finding.absolutePath ?? '')
+  reviewError.value = ''
+  highlighted.value = null
+  if (!file) {
+    reviewError.value = t('File not in this diff. Check the scope and staged filter.')
     return
   }
-
-  if (notification.method === 'item/completed' && itemType === 'exitedReviewMode') {
-    reviewStatusLabel.value = ''
+  selectFile(file.id)
+  const line = finding.startLine
+  if (!line) return
+  const hunk = file.hunks.find(h => h.lines.some(row => row.newLine === line))
+  if (!hunk) {
+    reviewError.value = t('Line not in this diff. Check the scope and staged filter.')
+    return
   }
+  selectedHunkId.value = hunk.id
+  highlighted.value = { file: file.id, start: line, end: finding.endLine ?? line }
+  await nextTick()
+  diffPane.value?.querySelector('[data-finding="true"]')?.scrollIntoView({ block: 'center', inline: 'nearest' })
 }
 
 watch(
@@ -870,8 +881,9 @@ watch(
     selectedFileId.value = ''
     selectedHunkId.value = ''
     reviewError.value = ''
-    reviewStatusLabel.value = ''
-    void reloadAll()
+    snapshot.value = null
+    props.review.open(props.threadId)
+    void loadSnapshot()
   },
   { immediate: true },
 )
@@ -904,6 +916,10 @@ watch(selectedBaseBranch, (branch, previous) => {
   void loadSnapshot()
 })
 
+watch(() => props.isThreadInProgress, (active, previous) => {
+  if (previous && !active && props.review.state.running) void props.review.refresh()
+})
+
 watch(selectedFile, (file) => {
   if (!file) return
   expandFileAncestors(file.id)
@@ -912,15 +928,8 @@ watch(selectedFile, (file) => {
   }
 })
 
-onMounted(() => {
-  stopNotifications = subscribeCodexNotifications(handleNotification)
-})
-
 onBeforeUnmount(() => {
-  if (stopNotifications) {
-    stopNotifications()
-    stopNotifications = null
-  }
+  props.review.open('')
   stopResizeTracking?.()
 })
 </script>
@@ -1055,15 +1064,15 @@ onBeforeUnmount(() => {
 }
 
 .review-pane-content {
-  @apply min-h-0 flex-1 overflow-hidden;
+  @apply flex min-h-0 flex-1 flex-col overflow-hidden;
 }
 
 .review-pane-bulk-actions {
-  @apply flex flex-nowrap gap-1.5 overflow-x-auto border-b border-zinc-100 px-3 py-2.5;
+  @apply flex shrink-0 flex-nowrap gap-1.5 overflow-x-auto border-b border-zinc-100 px-3 py-2.5;
 }
 
 .review-pane-main {
-  @apply grid h-full min-h-0 grid-cols-[var(--review-file-list-width,18rem)_0.5rem_minmax(0,1fr)];
+  @apply grid min-h-0 flex-1 grid-cols-[var(--review-file-list-width,18rem)_0.5rem_minmax(0,1fr)];
 }
 
 .review-pane-file-list {
@@ -1376,11 +1385,11 @@ onBeforeUnmount(() => {
   }
 
   .review-pane-toolbar {
-    @apply gap-1.5 px-3 py-2;
+    @apply flex-row items-center justify-between gap-1.5 px-3 py-2;
   }
 
   .review-pane-toolbar-controls {
-    @apply grid grid-cols-1 gap-1.5;
+    @apply grid min-w-0 flex-1 grid-cols-1 gap-1.5;
   }
 
   .review-pane-control-cluster {
@@ -1436,7 +1445,7 @@ onBeforeUnmount(() => {
   }
 
   .review-pane-main {
-    @apply flex h-full min-h-0 flex-col;
+    @apply flex min-h-0 flex-col;
   }
 
   .review-pane-resizer {

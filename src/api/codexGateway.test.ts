@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   clearThreadGoal,
   getAvailableModelIds,
+  getModelCapabilities,
+  invalidateModelCatalog,
+  updateThreadModelSettings,
   getThreadDetail,
   getThreadFastDetail,
   getThreadGoal,
@@ -11,10 +14,30 @@ import {
   resumeThread,
   forkThreadAtTurn,
   setThreadGoal,
+  setThreadGoalBudget,
   startThread,
   startThreadTurn,
+  steerThreadTurn,
   uploadFile,
 } from './codexGateway'
+
+describe('goal budget', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  it('sends only an explicit numeric budget or null, never an objective or status', async () => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ result: { goal: {} } }))
+    vi.stubGlobal('fetch', fetch)
+    for (const value of [0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(setThreadGoalBudget('t', value)).rejects.toThrow('positive')
+    }
+    await setThreadGoalBudget('t', 25000)
+    await setThreadGoalBudget('t', null)
+    expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual(
+      [25000, null].map(tokenBudget => ({
+        method: 'thread/goal/set', params: { threadId: 't', origin: 'user', tokenBudget },
+      })),
+    )
+  })
+})
 
 describe('attachment upload feedback', () => {
   afterEach(() => {
@@ -329,7 +352,49 @@ describe('listDirectoryComposioConnectors', () => {
 
 describe('getAvailableModelIds', () => {
   afterEach(() => {
+    invalidateModelCatalog()
     vi.unstubAllGlobals()
+  })
+
+  it('sends matching persistent settings for Plan but no settings during steer', async () => {
+    const { requests } = mockRpcFetch()
+    await startThreadTurn('t', 'plan', [], 'gpt-6.3-astra', 'persistent', [], [], 'plan', 'priority')
+    expect(requests[0]).toMatchObject({ method: 'turn/start', params: {
+      model: 'gpt-6.3-astra', effort: 'persistent', serviceTier: 'priority',
+      collaborationMode: { mode: 'plan', settings: { model: 'gpt-6.3-astra', reasoning_effort: 'persistent' } },
+    } })
+    await steerThreadTurn('t', 'expected', 'guide', [], [], [])
+    expect(requests[1]).toEqual({ method: 'turn/steer', params: {
+      threadId: 't', expectedTurnId: 'expected', input: [{ type: 'text', text: 'guide' }],
+    } })
+  })
+
+  it('coalesces paged model metadata and ignores hidden models', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ result: { data: [{ id: 'hidden', hidden: true }], nextCursor: '2' } }))
+      .mockResolvedValueOnce(Response.json({ result: { data: [{ id: 'gpt-6.3-astra', supportedReasoningEfforts: [
+        { reasoningEffort: 'persistent' },
+      ] }] } }))
+    vi.stubGlobal('fetch', fetch)
+    const [models, ids] = await Promise.all([getModelCapabilities(), getAvailableModelIds({ includeProviderModels: false })])
+    expect(models[0].efforts).toEqual(['persistent'])
+    expect(ids).toEqual(['gpt-6.3-astra'])
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(fetch.mock.calls[1][1].body).params).toEqual({ cursor: '2' })
+  })
+
+  it('reads nested thread preferences and writes only thread-scoped changes', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ result: { thread: {
+        id: 't', model: 'gpt-6.3-astra', reasoningEffort: 'persistent', turns: [],
+      } } }))
+      .mockResolvedValueOnce(Response.json({ result: {} }))
+    vi.stubGlobal('fetch', fetch)
+    expect(await getThreadDetail('t')).toMatchObject({ model: 'gpt-6.3-astra', reasoningEffort: 'persistent' })
+    await updateThreadModelSettings('t', { effort: 'ultra', serviceTier: null })
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
+      method: 'thread/settings/update', params: { threadId: 't', effort: 'ultra', serviceTier: null },
+    })
   })
 
   it('uses provider models without waiting for model/list when provider models are required', async () => {

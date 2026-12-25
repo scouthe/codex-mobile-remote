@@ -86,6 +86,14 @@
             <span class="sidebar-skills-link-copy"><span class="sidebar-skills-link-title">手机 Agent</span><span class="sidebar-skills-link-subtitle">Venus · 手机任务与画面</span></span>
           </button>
 
+          <button v-if="!isSidebarCollapsed" class="sidebar-skills-link persistent-entry" type="button" @click="showPersistentBoard = true">
+            <span class="sidebar-skills-link-icon" aria-hidden="true">∞</span>
+            <span class="sidebar-skills-link-copy">
+              <span class="sidebar-skills-link-title">{{ t('Long tasks') }}</span>
+              <span class="sidebar-skills-link-subtitle">Persistent</span>
+            </span>
+          </button>
+
           <SidebarThreadTree ref="sidebarThreadTreeRef" :groups="projectGroups" :project-display-name-by-id="projectDisplayNameById"
             :project-git-repo-by-name="projectGitRepoByName"
             :project-cwd-by-name="projectCwdByName"
@@ -978,10 +986,11 @@
                   :cwd="composerCwd"
                   :collaboration-modes="availableCollaborationModes"
                   :selected-collaboration-mode="selectedCollaborationMode"
-                  :models="availableModelIds" :selected-model="composerSelectedModelId"
+                  :models="composerModels ?? []"
+                  :models-loaded="composerModels !== undefined" :capabilities="modelCapabilities[composerSelectedModelId]" :selected-model="composerSelectedModelId"
                   :selected-reasoning-effort="selectedReasoningEffort"
                   :selected-speed-mode="selectedSpeedMode"
-                  :is-updating-speed-mode="isUpdatingSpeedMode"
+                  :speed-status="composerSpeedStatus"
                   :skills="installedSkills"
                   :thread-token-usage="selectedThreadTokenUsage"
                   :codex-quota="codexQuota"
@@ -1004,7 +1013,9 @@
                 v-if="isReviewPaneOpen && selectedThreadId && composerCwd"
                 :thread-id="selectedThreadId"
                 :cwd="composerCwd"
-                :is-thread-in-progress="isSelectedThreadInProgress"
+                :review="threadReview"
+                :is-thread-in-progress="isAccountSwitchBlocked || selectedThreadQueuedMessages.length > 0"
+                @fix="onReviewFix"
                 :initial-file-path="reviewInitialFilePath"
                 :commit-sha="reviewInitialCommitSha"
                 @close="isReviewPaneOpen = false"
@@ -1054,22 +1065,24 @@
                   <ThreadPendingRequestPanel
                     v-if="selectedThreadPendingRequest"
                     :request="selectedThreadPendingRequest"
+                    :answer="respondToPendingServerRequest"
                     :request-count="selectedThreadServerRequests.length"
                     :has-queue-above="selectedThreadQueuedMessages.length > 0"
                     @respond-server-request="onRespondServerRequest"
                   />
                   <ThreadComposer
-                    v-else
+                    v-if="!selectedThreadPendingRequest || !isBlockingRequest(selectedThreadPendingRequest)"
                     ref="threadComposerRef"
                     :active-thread-id="composerThreadContextId"
                     :cwd="composerCwd"
                     :collaboration-modes="availableCollaborationModes"
                     :selected-collaboration-mode="selectedCollaborationMode"
-                    :models="availableModelIds"
+                    :models="composerModels ?? []"
+                    :models-loaded="composerModels !== undefined" :capabilities="modelCapabilities[composerSelectedModelId]"
                     :selected-model="composerSelectedModelId"
                     :selected-reasoning-effort="selectedReasoningEffort"
                     :selected-speed-mode="selectedSpeedMode"
-                    :is-updating-speed-mode="isUpdatingSpeedMode"
+                    :speed-status="composerSpeedStatus"
                     :skills="installedSkills"
                     :thread-token-usage="selectedThreadTokenUsage"
                     :codex-quota="codexQuota"
@@ -1101,6 +1114,16 @@
       </section>
     </template>
   </DesktopLayout>
+  <PersistentBoard
+    v-if="showPersistentBoard"
+    :tasks="persistentTasks"
+    :selected-id="selectedThreadId"
+    :loading="isSelectedThreadGoalLoading"
+    :error="selectedThreadGoalError"
+    :save-budget="updateSelectedGoalBudget"
+    @select="showPersistentBoard = false; onSelectThread($event); isMobile && setSidebarCollapsed(true)"
+    @close="showPersistentBoard = false"
+  />
   <div v-if="projectZipExportStatus.phase !== 'idle'" class="project-zip-modal-backdrop" role="presentation">
     <div class="project-zip-modal" role="dialog" aria-modal="true" :aria-label="t('Export Project')" @click.stop>
       <div class="project-zip-modal-header">
@@ -1307,6 +1330,7 @@ import SidebarThreadTree from './components/sidebar/SidebarThreadTree.vue'
 import ContentHeader from './components/content/ContentHeader.vue'
 import ThreadComposer from './components/content/ThreadComposer.vue'
 import ThreadPendingRequestPanel from './components/content/ThreadPendingRequestPanel.vue'
+import { isBlockingRequest } from './userQuestions'
 import QueuedMessages from './components/content/QueuedMessages.vue'
 import RateLimitStatus from './components/content/RateLimitStatus.vue'
 import ComposerDropdown from './components/content/ComposerDropdown.vue'
@@ -1381,6 +1405,8 @@ import {
 } from './native/codexAndroid'
 
 const ThreadConversation = defineAsyncComponent(() => import('./components/content/ThreadConversation.vue'))
+const PersistentBoard = defineAsyncComponent(() => import('./components/content/PersistentBoard.vue'))
+const showPersistentBoard = ref(false)
 const ThreadTaskTimeline = defineAsyncComponent(() => import('./components/content/ThreadTaskTimeline.vue'))
 const ThreadTerminalPanel = defineAsyncComponent(() => import('./components/content/ThreadTerminalPanel.vue'))
 const ReviewPane = defineAsyncComponent(() => import('./components/content/ReviewPane.vue'))
@@ -1564,6 +1590,9 @@ const {
   selectedThreadTerminalOpen,
   selectedThreadServerRequests,
   selectedTaskSnapshot,
+  threadReview,
+  persistentTasks,
+  updateSelectedGoalBudget,
   selectedThreadGoal,
   isSelectedThreadGoalLoading,
   selectedThreadGoalError,
@@ -1574,11 +1603,12 @@ const {
   selectedThreadId,
   selectedForkStatusByTurnId,
   availableCollaborationModes,
-  availableModelIds,
+  modelCapabilities,
+  modelIdsByProvider,
+  readProviderIdForThread,
+  readSettings,
+  speedMode,
   selectedCollaborationMode,
-  selectedModelId,
-  selectedReasoningEffort,
-  selectedSpeedMode,
   codexCliMissingError,
   installedSkills,
   accountRateLimitSnapshots,
@@ -1592,7 +1622,7 @@ const {
   isSendingMessage,
   isInterruptingTurn,
   isSelectedThreadInterruptPending,
-  isUpdatingSpeedMode,
+  speedStatusForThread,
   error: desktopError,
   refreshAll,
   refreshSkills,
@@ -1616,7 +1646,6 @@ const {
   reorderQueuedMessage,
   steerQueuedMessage,
   setSelectedCollaborationMode,
-  readModelIdForThread,
   setSelectedModelIdForThread,
 
   setSelectedReasoningEffort,
@@ -1974,10 +2003,15 @@ const latestUserTurnId = computed(() => {
 })
 const liveOverlay = computed(() => selectedLiveOverlay.value)
 const composerThreadContextId = computed(() => (isHomeRoute.value ? '__new-thread__' : selectedThreadId.value))
-const composerSelectedModelId = computed(() => readModelIdForThread(composerThreadContextId.value))
+const composerSettings = computed(() => readSettings(composerThreadContextId.value))
+const composerSelectedModelId = computed(() => composerSettings.value.model)
+const composerModels = computed(() => modelIdsByProvider.value[readProviderIdForThread(composerThreadContextId.value)])
+const selectedReasoningEffort = computed(() => composerSettings.value.effort)
+const selectedSpeedMode = computed(() => speedMode(composerSettings.value))
+const composerSpeedStatus = computed(() => speedStatusForThread(composerThreadContextId.value))
 const selectedThreadPendingRequest = computed<UiServerRequest | null>(() => {
   const rows = selectedThreadServerRequests.value
-  return rows.length > 0 ? rows[rows.length - 1] : null
+  return rows.find(isBlockingRequest) ?? rows[0] ?? null
 })
 const composerCwd = computed(() => {
   if (isHomeRoute.value) return newThreadCwd.value.trim()
@@ -2092,7 +2126,7 @@ const androidTaskSnapshot = computed<AndroidTaskSnapshot>(() => {
 
   if (pending.some((request) => isAndroidApprovalMethod(request.method))) {
     state = 'waiting_approval'
-  } else if (pending.length > 0) {
+  } else if (pending.some(isBlockingRequest)) {
     state = 'waiting_user_input'
   } else if (isSteering) {
     state = 'steering'
@@ -4502,6 +4536,12 @@ function onOpenContentHeaderCommitFile(payload: { sha: string; path: string }): 
   isReviewPaneOpen.value = true
 }
 
+function onReviewFix(prompt: string): void {
+  if (!isReviewPaneOpen.value || isAccountSwitchBlocked.value || !selectedThreadId.value) return
+  isReviewPaneOpen.value = false
+  void sendTaskMessage(prompt)
+}
+
 function onToggleContentHeaderReview(): void {
   reviewInitialFilePath.value = ''
   reviewInitialCommitSha.value = ''
@@ -4964,11 +5004,11 @@ function onSelectModel(modelId: string): void {
 }
 
 function onSelectReasoningEffort(effort: ReasoningEffort | ''): void {
-  setSelectedReasoningEffort(effort)
+  setSelectedReasoningEffort(effort, composerThreadContextId.value)
 }
 
 function onSelectSpeedMode(mode: SpeedMode): void {
-  void updateSelectedSpeedMode(mode)
+  void updateSelectedSpeedMode(mode, composerThreadContextId.value)
 }
 
 async function onInterruptTurn(): Promise<void> {
@@ -5867,6 +5907,8 @@ async function loadWorktreeBranches(sourceCwd: string): Promise<void> {
 .sidebar-skills-link-icon {
   @apply flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-600 text-white;
 }
+
+.persistent-entry .sidebar-skills-link-icon { @apply bg-sky-700 text-[26px] leading-none; }
 
 .sidebar-automations-link-icon {
   @apply bg-amber-500;

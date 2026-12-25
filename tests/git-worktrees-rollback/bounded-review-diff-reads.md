@@ -25,3 +25,19 @@
 #### Rollback / Cleanup
 
 - Remove only the disposable test repository. Automated fixtures clean up their own temporary directories.
+
+### Inline AI review and selected fixes
+
+- Setup: use a disposable Git thread with staged and unstaged edits, two known defects
+  and a base branch. Use a test provider or intercepted responses to avoid real edits.
+- Open the header Git menu (… on phones), Changes & AI review. Start AI review twice
+  rapidly. Expect one inline review of all edits including untracked files. A busy
+  Desktop thread must not be interrupted. Repeat from Base branch and a commit file;
+  check the exact branch and commit targets on the wire.
+- Return two findings, close and reopen, then reload. Expect the latest review
+  from the last six turns, not a previous result attached to a pending review.
+  Select a location and check the highlighted hunk or a missing-scope notice.
+- Check only the first finding and send a fix request. Verify exactly one normal
+  task with the first finding only; no Git write or extra WebSocket. Check light
+  and dark at 375×812 and 768×1024. Interrupt a review and verify retry is possible.
+- Cleanup: discard the disposable fixture and its test thread; remove interceptions.

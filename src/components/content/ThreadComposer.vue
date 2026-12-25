@@ -4,6 +4,10 @@
       {{ attachmentFeedbackText }}
       <span v-if="attachmentErrorText"> {{ attachmentErrorText }}</span>
     </p>
+    <p v-if="speedStatus === 'failed' && isFastModeSupported" class="thread-composer-attachment-status has-error" role="alert">
+      {{ t('Could not switch Fast mode. Tap the bolt to try again.') }}
+    </p>
+    <p v-if="modelWarning" role="status" class="thread-composer-attachment-status has-error">{{ modelWarning }}</p>
     <p v-if="dictationErrorText" class="thread-composer-dictation-error">
       {{ dictationErrorText }}
     </p>
@@ -245,29 +249,6 @@
             </div>
             <div class="thread-composer-attach-separator" />
             <button
-              v-if="isFastModeSupported"
-              class="thread-composer-attach-setting"
-              type="button"
-              role="switch"
-              :aria-checked="selectedSpeedMode === 'fast'"
-              :aria-label="`${t('Fast mode')} ${selectedSpeedMode === 'fast' ? t('enabled') : t('disabled')}`"
-              :disabled="isSpeedToggleDisabled"
-              @click="onToggleSpeedMode"
-            >
-              <span class="thread-composer-attach-setting-copy">
-                <span class="thread-composer-attach-setting-label">{{ t('Fast mode') }}</span>
-                <span class="thread-composer-attach-setting-description">{{ speedModeDescription }}</span>
-              </span>
-              <span
-                class="thread-composer-attach-switch"
-                :class="{
-                  'is-on': selectedSpeedMode === 'fast',
-                  'is-busy': isUpdatingSpeedMode,
-                  'is-disabled': isSpeedToggleDisabled,
-                }"
-              />
-            </button>
-            <button
               class="thread-composer-attach-setting"
               type="button"
               role="switch"
@@ -293,11 +274,10 @@
             class="thread-composer-control"
             :model-value="selectedModel"
             :options="modelOptions"
-            :selected-prefix-icon="showFastModeModelIcon ? IconTablerBolt : null"
             :placeholder="t('Model')"
             open-direction="up"
             :disabled="isComposerConfigDisabled || models.length === 0"
-            enable-search
+            :enable-search="models.length > 6"
             :search-placeholder="t('Search models...')"
             @update:model-value="onModelSelect"
           />
@@ -324,7 +304,7 @@
             :options="reasoningOptions"
             :placeholder="t('Thinking')"
             open-direction="up"
-            :disabled="isComposerConfigDisabled"
+            :disabled="isComposerConfigDisabled || !selectedModel"
             @update:model-value="onReasoningEffortSelect"
           />
         </template>
@@ -340,6 +320,22 @@
           <span v-if="dictationState === 'recording'" class="thread-composer-dictation-timer">
             {{ dictationDurationLabel }}
           </span>
+
+          <button
+            v-if="isFastModeSupported && !isDictationRecording"
+            class="thread-composer-fast"
+            type="button"
+            role="switch"
+            :aria-checked="selectedSpeedMode === 'fast'"
+            :aria-busy="speedStatus === 'saving'"
+            :aria-label="t('Fast mode')"
+            :title="speedModeDescription"
+            :disabled="isSpeedToggleDisabled"
+            @click="onToggleSpeedMode"
+          >
+            <span v-if="speedStatus === 'saving'" class="thread-composer-stop-spinner" aria-hidden="true" />
+            <IconTablerBolt v-else class="thread-composer-fast-icon" />
+          </button>
 
           <button
             v-if="isDictationSupported"
@@ -436,6 +432,7 @@ import type {
   UiTokenUsageBreakdown,
 } from '../../types/codex'
 import { useDictation } from '../../composables/useDictation'
+import { availableEfforts, type ModelCapabilities } from '../../modelCapabilities'
 import { useMobile } from '../../composables/useMobile'
 import { useUiLanguage } from '../../composables/useUiLanguage'
 import {
@@ -473,6 +470,8 @@ const props = defineProps<{
   collaborationModes?: CollaborationModeOption[]
   selectedCollaborationMode: CollaborationModeKind
   models: string[]
+  modelsLoaded?: boolean
+  capabilities?: ModelCapabilities
   selectedModel: string
   selectedReasoningEffort: ReasoningEffort | ''
   selectedSpeedMode: SpeedMode
@@ -482,7 +481,7 @@ const props = defineProps<{
   isTurnInProgress?: boolean
   isStopPending?: boolean
   isInterruptingTurn?: boolean
-  isUpdatingSpeedMode?: boolean
+  speedStatus?: 'idle' | 'saving' | 'failed'
   disabled?: boolean
   hasQueueAbove?: boolean
   sendWithEnter?: boolean
@@ -646,26 +645,38 @@ const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.
 const DRAFT_STORAGE_PREFIX = 'codex-web-local.thread-draft.v1.'
 let lastActiveThreadId = ''
 
-const reasoningOptions: Array<{ value: ReasoningEffort; label: string }> = [
-  { value: 'none', label: 'None' },
-  { value: 'minimal', label: 'Minimal' },
-  { value: 'low', label: 'Low' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'high', label: 'High' },
-  { value: 'xhigh', label: 'Extra high' },
-]
+const effortLabels: Record<ReasoningEffort, string> = {
+  none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High',
+  xhigh: 'Extra high', max: 'Max', ultra: 'Ultra', persistent: '∞ Persistent',
+}
+const reasoningOptions = computed(() => availableEfforts(props.capabilities).map(value => {
+  if (value !== 'persistent') return { value, label: t(effortLabels[value]) }
+  const active = props.selectedReasoningEffort === 'persistent'
+  return {
+    value,
+    label: t(active ? '∞ Disable Persistent' : '∞ Persistent'),
+    shortLabel: t('∞ Persistent'),
+    hint: t(active ? 'Restore previous effort' : 'Works longer and may use substantially more tokens.'),
+  }
+}))
 function formatModelLabel(modelId: string): string {
-  return modelId.trim().replace(/^gpt/i, 'GPT')
+  return modelId.trim().replace(/^gpt-(\d+(?:\.\d+)?)-(\w)(\w*)$/i,
+    (_, version, first, rest) => `GPT-${version} ${first.toUpperCase()}${rest}`)
 }
 
 const modelOptions = computed(() =>
-  props.models.map((modelId) => ({ value: modelId, label: formatModelLabel(modelId) })),
+  props.models.map(value => {
+    const label = formatModelLabel(value)
+    return { value, label, shortLabel: isMobile.value ? label.replace(/^GPT-/, '') : label }
+  }),
 )
 const isPlanModeSelected = computed(() => props.selectedCollaborationMode === 'plan')
 
-const isPlanModeWaitingForModel = computed(() =>
-  props.selectedCollaborationMode === 'plan' && props.selectedModel.trim().length === 0,
-)
+const modelWarning = computed(() => {
+  if (props.modelsLoaded && !props.models.length) return t('No current Astra or Sol model is available.')
+  if (props.capabilities?.images === false && selectedImages.value.length) return t('This model does not accept images. Switch models or remove the images.')
+  return ''
+})
 
 const selectedSkillPaths = computed(() => selectedSkills.value.map((s) => s.path))
 const skillDropdownOptions = computed(() =>
@@ -696,9 +707,9 @@ const skillDropdownOptions = computed(() =>
 
 const canSubmit = computed(() => {
   if (props.disabled) return false
-  if (props.isUpdatingSpeedMode) return false
+  if (props.speedStatus === 'saving') return false
   if (!props.activeThreadId) return false
-  if (isPlanModeWaitingForModel.value) return false
+  if (!props.selectedModel || modelWarning.value) return false
   if (pendingAttachmentCount.value > 0) return false
   return draft.value.trim().length > 0 || selectedImages.value.length > 0 || fileAttachments.value.length > 0
 })
@@ -717,21 +728,14 @@ const standaloneFileAttachments = computed(() => {
   return fileAttachments.value.filter((att) => !grouped.has(att.fsPath))
 })
 const isInteractionDisabled = computed(() => props.disabled || !props.activeThreadId)
-const isComposerConfigDisabled = computed(() => props.disabled || !props.activeThreadId)
-const isFastModeSupported = computed(() => /^gpt-5\.(?:4|5)(?:$|-)/.test(props.selectedModel.trim()))
-const showFastModeModelIcon = computed(() =>
-  props.selectedSpeedMode === 'fast' && isFastModeSupported.value,
-)
-const isSpeedToggleDisabled = computed(() =>
-  isInteractionDisabled.value || props.isUpdatingSpeedMode === true,
-)
+const isComposerConfigDisabled = computed(() => isInteractionDisabled.value || props.speedStatus === 'saving')
+const isFastModeSupported = computed(() => Boolean(props.capabilities?.fastTier))
+const isSpeedToggleDisabled = computed(() => !isFastModeSupported.value || isComposerConfigDisabled.value)
 const speedModeDescription = computed(() => {
-  if (props.isUpdatingSpeedMode) {
-    return t('Saving speed setting...')
-  }
+  if (props.speedStatus === 'saving') return t('Saving speed setting...')
   return props.selectedSpeedMode === 'fast'
-    ? t('About 1.5x faster, with credits used at 2x')
-    : t('Default speed with normal credit usage')
+    ? t('Fast mode on. Switch to standard speed.')
+    : t('Enable Fast mode. Priority processing may cost more.')
 })
 const inProgressMode = computed<'steer' | 'queue'>(() =>
   props.inProgressSubmitMode === 'steer' ? 'steer' : 'queue',
@@ -778,8 +782,8 @@ const dictationDurationLabel = computed(() => {
 const placeholderText = computed(() =>
   !props.activeThreadId
     ? t('Select a thread to send a message')
-    : isPlanModeWaitingForModel.value
-      ? t('Loading models for plan mode...')
+    : !props.selectedModel
+      ? t('Waiting for an available model...')
       : t('Type a message... (@ for files)'),
 )
 const hasSubmitContent = computed(() =>
@@ -2225,6 +2229,7 @@ watch(
 
 .thread-composer-controls {
   @apply relative mt-2 sm:mt-3 flex items-center gap-2 sm:gap-4 overflow-visible pb-px;
+  container: composer-controls / inline-size;
 }
 
 .thread-composer-controls--recording {
@@ -2304,14 +2309,6 @@ watch(
   transform: translateX(16px);
 }
 
-.thread-composer-attach-switch.is-busy {
-  @apply opacity-70;
-}
-
-.thread-composer-attach-switch.is-disabled {
-  @apply opacity-50;
-}
-
 .thread-composer-control {
   @apply shrink-1 min-w-0;
 }
@@ -2320,9 +2317,62 @@ watch(
   @apply truncate;
 }
 
+@media (max-width: 480px) {
+  .thread-composer-controls:not(.thread-composer-controls--recording) {
+    gap: 6px;
+  }
+  .thread-composer-control :deep(.composer-dropdown-trigger),
+  .thread-composer-control :deep(.search-dropdown-trigger) {
+    font-size: 12px;
+    gap: 2px;
+    min-height: 36px;
+  }
+}
 
 .thread-composer-actions {
-  @apply ml-auto flex min-w-0 items-center gap-2;
+  @apply ml-auto flex shrink-0 min-w-0 items-center gap-2;
+}
+
+.thread-composer-fast {
+  @apply inline-flex size-10 shrink-0 items-center justify-center rounded-full border-0 bg-transparent text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-wait disabled:opacity-60;
+}
+
+.thread-composer-fast-icon {
+  @apply size-5;
+}
+
+.thread-composer-fast[aria-checked="true"] {
+  @apply bg-amber-50 text-amber-600 hover:bg-amber-100;
+}
+
+.thread-composer-fast[aria-checked="true"] :deep(path) {
+  fill: currentColor;
+}
+
+.thread-composer-controls:has(.thread-composer-fast) {
+  gap: clamp(4px, 12% - 46px, 16px);
+}
+
+@container composer-controls (max-width: 470px) {
+  .thread-composer-control :deep(.composer-dropdown-trigger),
+  .thread-composer-control :deep(.search-dropdown-trigger) {
+    font-size: 13px;
+    gap: 2px;
+    min-height: 36px;
+  }
+}
+
+@container composer-controls (max-width: 380px) {
+  .thread-composer-control :deep(.composer-dropdown-trigger),
+  .thread-composer-control :deep(.search-dropdown-trigger) {
+    font-size: 12px;
+  }
+  .thread-composer-actions:has(.thread-composer-fast) {
+    gap: 4px;
+  }
+  .thread-composer-control :deep(.search-dropdown-chevron) {
+    display: none;
+  }
 }
 
 .thread-composer-actions--recording {
