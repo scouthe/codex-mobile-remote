@@ -190,6 +190,16 @@ export function subscribeRpcNotifications(onNotification: (value: RpcNotificatio
   let closed = false
   let reconnectTimer: number | null = null
   let lastStreamSeq = 0
+  let lastStreamEpoch = ''
+
+  function rememberCursor(epoch: unknown, seq: unknown) {
+    if (typeof seq !== 'number' || !Number.isFinite(seq)) return
+    if (typeof epoch === 'string' && epoch) {
+      if (epoch !== lastStreamEpoch) lastStreamSeq = 0
+      lastStreamEpoch = epoch
+    }
+    lastStreamSeq = Math.max(lastStreamSeq, Math.floor(seq))
+  }
 
   const clearReconnectTimer = () => {
     if (reconnectTimer === null) return
@@ -209,8 +219,11 @@ export function subscribeRpcNotifications(onNotification: (value: RpcNotificatio
 
   const handleNotificationPayload = (payload: unknown) => {
     const record = asRecord(payload)
-    if (typeof record?.seq === 'number' && Number.isFinite(record.seq)) {
-      lastStreamSeq = Math.max(lastStreamSeq, Math.floor(record.seq))
+    if (record?.method === 'ready') {
+      const params = asRecord(record.params)
+      rememberCursor(params?.streamEpoch, params?.latestSeq)
+    } else {
+      rememberCursor(record?.streamEpoch, record?.seq)
     }
     const notification = toNotification(payload)
     if (notification) {
@@ -237,9 +250,7 @@ export function subscribeRpcNotifications(onNotification: (value: RpcNotificatio
       try {
         const parsed = event.data ? JSON.parse(event.data) as unknown : { ok: true }
         const record = asRecord(parsed)
-        if (typeof record?.latestSeq === 'number' && Number.isFinite(record.latestSeq)) {
-          lastStreamSeq = Math.max(lastStreamSeq, Math.floor(record.latestSeq))
-        }
+        rememberCursor(record?.streamEpoch, record?.latestSeq)
         emitReadyNotification(onNotification, parsed)
       } catch {
         emitReadyNotification(onNotification)
@@ -291,17 +302,7 @@ export function subscribeRpcNotifications(onNotification: (value: RpcNotificatio
 
     socket.onmessage = (event) => {
       try {
-        const payload = JSON.parse(String(event.data)) as unknown
-        const record = asRecord(payload)
-        if (typeof record?.seq === 'number' && Number.isFinite(record.seq)) {
-          lastStreamSeq = Math.max(lastStreamSeq, Math.floor(record.seq))
-        } else if (record?.method === 'ready') {
-          const params = asRecord(record.params)
-          if (typeof params?.latestSeq === 'number' && Number.isFinite(params.latestSeq)) {
-            lastStreamSeq = Math.max(lastStreamSeq, Math.floor(params.latestSeq))
-          }
-        }
-        handleNotificationPayload(payload)
+        handleNotificationPayload(JSON.parse(String(event.data)))
       } catch {
         // Ignore malformed event payloads and keep stream alive.
       }

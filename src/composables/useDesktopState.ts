@@ -4145,6 +4145,21 @@ export function useDesktopState() {
     if (hasRequests) applyThreadFlags()
   }
 
+  function reconcileOptionalQuestions(threadId: string, turnId: string, rows: unknown[]): void {
+    const existing = pendingServerRequestsByThreadId.value[threadId] ?? []
+    const optional = rows.map(normalizeServerRequest).filter((row): row is UiServerRequest =>
+      !!row && row.threadId === threadId && !isBlockingRequest(row) && (!turnId || row.turnId === turnId))
+    const old = existing.filter(row => !isBlockingRequest(row))
+    if (old.length === optional.length && optional.every((row, i) =>
+      row.id === old[i].id && row.requestKey === old[i].requestKey)) return
+
+    pendingServerRequestMutationVersion++
+    const next = [...existing.filter(isBlockingRequest), ...optional]
+    pendingServerRequestsByThreadId.value = next.length
+      ? { ...pendingServerRequestsByThreadId.value, [threadId]: next }
+      : omitKey(pendingServerRequestsByThreadId.value, threadId)
+  }
+
   function replacePendingServerRequests(requests: UiServerRequest[]): void {
     const previousThreadIds = Object.keys(pendingServerRequestsByThreadId.value)
       .filter((threadId) => threadId !== GLOBAL_SERVER_REQUEST_SCOPE)
@@ -5740,6 +5755,7 @@ export function useDesktopState() {
       // same in-progress thread.  Writes still resume explicitly in
       // startTurnForThread below, behind the server-side writer path.
       const initialSettingsRevision = settingsRevision.get(threadId)
+      const initialRequestVersion = pendingServerRequestMutationVersion
       let detail: Awaited<ReturnType<typeof getThreadDetail>> & Partial<ThreadLiveState>
       let liveStateErrorObserved = false
       let loadedFastSnapshot = false
@@ -5872,6 +5888,11 @@ export function useDesktopState() {
           && (hasSharedTaskAuthority || !previousTaskSnapshot || terminalProjectionCanApply),
         )
         if (canApplyProjectedTaskState && current) {
+          if (inProgress && detail.pendingQuestions && !liveStateErrorObserved
+            && initialRequestVersion === pendingServerRequestMutationVersion
+            && (!lastStreamEpoch || !detailStreamCursor || detailStreamCursor.streamEpoch === lastStreamEpoch)) {
+            reconcileOptionalQuestions(threadId, current.activeTurnId, detail.pendingQuestions)
+          }
           taskSnapshotsByThreadId.value = {
             ...taskSnapshotsByThreadId.value,
             [threadId]: {
@@ -7325,7 +7346,12 @@ export function useDesktopState() {
         const readySeq = typeof readyParams?.latestSeq === 'number' && Number.isFinite(readyParams.latestSeq)
           ? Math.floor(readyParams.latestSeq)
           : 0
-        if (readyEpoch) lastStreamEpoch = readyEpoch
+        // A restarted bridge numbers events from zero again. Only compare
+        // sequence numbers within one epoch, including the ready handshake.
+        if (readyEpoch && readyEpoch !== lastStreamEpoch) {
+          lastStreamEpoch = readyEpoch
+          lastStreamSeq = 0
+        }
         if (readySeq > lastStreamSeq) lastStreamSeq = readySeq
         clearAllTransientTurnErrors()
         void recoverBridgeState()

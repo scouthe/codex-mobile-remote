@@ -68,6 +68,12 @@
    success receipt appears for the remote answer.
 6. Keep a markdown link visible in the isolated TestChat transcript during
    the question. Verify its label, local browse URL and absolute-path title.
+7. Leave a mobile tab open while restarting only the test bridge. After
+   reconnecting with a lower event sequence number, send an optional question
+   from the other client. The card must appear without reloading the page.
+   Drop a question event, then load a fast or live snapshot: only this
+   thread's pending questions should reappear, without blocking the composer.
+   Resolve one while a snapshot is in flight and verify it stays dismissed.
 
 #### Cleanup
 - Close temporary clients and stop only the test containers. Discard the

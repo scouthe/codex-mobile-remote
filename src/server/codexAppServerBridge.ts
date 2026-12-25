@@ -6558,6 +6558,7 @@ type StoredQueuedMessage = Partial<ModelSettings> & {
 type ThreadQueueState = Record<string, StoredQueuedMessage[]>
 
 type TaskSnapshotResponse = {
+  pendingQuestions: PendingServerRequest[]
   progress?: TaskProgress
   taskState: 'queued' | 'starting' | 'running' | 'waiting_approval' | 'waiting_user_input' | 'steering' | 'completed' | 'failed' | 'canceled'
   activeTurnId: string
@@ -6980,8 +6981,17 @@ export function buildTaskSnapshotResponse(
     else finishedAt = markerIso
   }
 
+  // Optional prompts do not block the turn or belong in activeRequest.
+  // Carry the original request keys so even a bounded fast read can restore
+  // the card after missed events without extracting it from chat text.
+  const pendingQuestions = (sessionActivity?.known ? sessionActivity.inProgress : isInProgress)
+    ? pendingRequests.filter(row => !isBlockingRequest(row)
+      && readTaskRequestThreadId(row) === threadId
+      && (!activeTurnId || asRecord(row.params)?.turnId === activeTurnId))
+    : []
   return {
     taskState: state,
+    pendingQuestions,
     ...(progress && progress.turnId === activeTurnId ? { progress } : {}),
     activeTurnId,
     terminalTurnId,
