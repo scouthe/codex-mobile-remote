@@ -2,6 +2,20 @@ import { describe, expect, it } from 'vitest'
 import { buildTaskSnapshotResponse } from './codexAppServerBridge'
 
 describe('task snapshot response', () => {
+  it('exposes only the active turn’s optional questions and does not block the composer', () => {
+    const question = (id: string, threadId: string, turnId: string) => ({
+      id, requestKey: 'key-' + id, method: 'item/tool/requestUserInput', receivedAtIso: '',
+      params: { threadId, turnId, isBlocking: false, questions: [{ id: '0', question: 'Deploy?' }] },
+    })
+    const current = question('current', 't', 'a')
+    const rows = [question('old', 't', 'b'), current, question('other', 'other', 'a')]
+    const project = (active: boolean) => buildTaskSnapshotResponse('t', active, 0, rows, [],
+      { streamEpoch: 'fresh', latestSeq: 440, oldestSeq: 1 },
+      { known: true, inProgress: active, lastEventAt: null, turnId: active ? 'a' : '' })
+    expect(project(true)).toMatchObject({ taskState: 'running', activeRequest: null, pendingQuestions: [current] })
+    expect(project(false).pendingQuestions).toEqual([])
+  })
+
   it('derives running activity and pending approval from shared bridge state', () => {
     const snapshot = buildTaskSnapshotResponse(
       'thread-1',

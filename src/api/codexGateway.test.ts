@@ -547,6 +547,15 @@ describe('getThreadDetail', () => {
 })
 
 describe('getThreadFastDetail', () => {
+  it('passes optional questions through fast and live responses even when the turn tail has no question item', async () => {
+    const pendingQuestions = [{ id: 'async:q', requestKey: 'k', params: { threadId: 't', isBlocking: false } }]
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      thread: { id: 't', turns: [] }, inProgress: true, partial: true, pendingQuestions, activeRequest: null,
+    })))
+    expect((await getThreadFastDetail('t')).pendingQuestions).toEqual(pendingQuestions)
+    expect((await getThreadLiveState('t')).pendingQuestions).toEqual(pendingQuestions)
+  })
+
   afterEach(() => {
     vi.unstubAllGlobals()
   })

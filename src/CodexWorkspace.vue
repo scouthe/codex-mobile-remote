@@ -1062,10 +1062,13 @@
                     @hide="onHideSelectedThreadTerminal"
                     @terminal-focus-change="onTerminalFocusChange"
                   />
+                  <div v-if="answerNotice && !selectedThreadPendingRequest" class="question-sent" role="status">
+                    {{ t(answerNotice) }}
+                  </div>
                   <ThreadPendingRequestPanel
                     v-if="selectedThreadPendingRequest"
                     :request="selectedThreadPendingRequest"
-                    :answer="respondToPendingServerRequest"
+                    :answer="submitQuestionAnswer"
                     :request-count="selectedThreadServerRequests.length"
                     :has-queue-above="selectedThreadQueuedMessages.length > 0"
                     @respond-server-request="onRespondServerRequest"
@@ -3861,6 +3864,33 @@ function onRequestProjectGitStatus(projectName: string): void {
   void loadGitRepoStatus(cwd)
 }
 
+// The pending card may be removed by a socket event before the HTTP response.
+// Keep the receipt on this thread and only show it after a successful submit.
+const answerNotice = ref('')
+let answerNoticeTimer: number | undefined
+let answerRevision = 0
+
+function clearAnswerNotice(): void {
+  answerRevision++
+  answerNotice.value = ''
+  window.clearTimeout(answerNoticeTimer)
+}
+
+watch([selectedThreadId, () => route.name], clearAnswerNotice)
+onUnmounted(clearAnswerNotice)
+
+async function submitQuestionAnswer(reply: UiServerRequestReply): Promise<boolean> {
+  clearAnswerNotice()
+  const revision = answerRevision
+  const sent = await respondToPendingServerRequest(reply)
+  if (sent && revision === answerRevision) {
+    const answers = (reply.result as { answers?: object } | undefined)?.answers
+    answerNotice.value = answers && Object.keys(answers).length === 0 ? 'Question skipped' : 'Answer sent to the current task'
+    answerNoticeTimer = window.setTimeout(clearAnswerNotice, 3500)
+  }
+  return sent
+}
+
 function onRespondServerRequest(payload: UiServerRequestReply): void {
   void handleServerRequestResponse(payload)
 }
@@ -5999,6 +6029,10 @@ async function loadWorktreeBranches(sourceCwd: string): Promise<void> {
 
 .composer-with-queue {
   @apply w-full shrink-0 px-2 sm:px-6 flex flex-col gap-2;
+}
+
+.question-sent {
+  @apply self-center rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800;
 }
 
 .composer-runtime-error {

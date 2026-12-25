@@ -862,6 +862,7 @@ export type ThreadTurnPage = {
 }
 
 export type ThreadLiveState = {
+  pendingQuestions?: unknown[]
   model: string
   modelProvider: string
   reasoningEffort?: UiReasoningEffort
@@ -1016,6 +1017,7 @@ async function getThreadDetailV2(threadId: string): Promise<{
 }
 
 async function getThreadFastDetailV2(threadId: string): Promise<{
+  pendingQuestions?: unknown[]
   model: string
   modelProvider: string
   reasoningEffort?: UiReasoningEffort
@@ -1053,6 +1055,7 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
     headers: getTaskClientHeaders(),
   })
   const payload = await response.json() as ThreadReadResponse & {
+    pendingQuestions?: unknown
     partial?: unknown
     hasMoreOlder?: unknown
     inProgress?: unknown
@@ -1185,6 +1188,7 @@ async function getThreadFastDetailV2(threadId: string): Promise<{
     ...(taskState ? { taskState } : {}),
     ...(currentActivity ? { currentActivity } : {}),
     progress: readTaskProgress(payload.progress),
+    ...(Array.isArray(payload.pendingQuestions) ? { pendingQuestions: payload.pendingQuestions } : {}),
     ...(typeof payload.queueDepth === 'number' ? { queueDepth: Math.max(0, Math.trunc(payload.queueDepth)) } : {}),
     ...(activeRequest !== undefined ? { activeRequest } : {}),
     ...(writerClient !== undefined ? { writerClient } : {}),
@@ -1300,6 +1304,7 @@ export async function getThreadDetail(threadId: string): Promise<{
  * command output and older turns.
  */
 export async function getThreadFastDetail(threadId: string): Promise<{
+  pendingQuestions?: unknown[]
   model: string
   modelProvider: string
   reasoningEffort?: UiReasoningEffort
@@ -1485,6 +1490,7 @@ export async function getThreadLiveState(threadId: string): Promise<ThreadLiveSt
       ...(taskState ? { taskState } : {}),
       ...(currentActivity ? { currentActivity } : {}),
       progress: readTaskProgress(record?.progress),
+      ...(Array.isArray(record?.pendingQuestions) ? { pendingQuestions: record.pendingQuestions } : {}),
       ...(typeof record?.queueDepth === 'number' ? { queueDepth: Math.max(0, Math.trunc(record.queueDepth)) } : {}),
       ...(activeRequest !== undefined ? { activeRequest } : {}),
       ...(writerClient !== undefined ? { writerClient } : {}),

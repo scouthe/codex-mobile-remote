@@ -57,9 +57,31 @@
 5. Replay a nonblocking input request and a structured async agent message.
    The composer stays available. Check secret fields use password inputs.
    Duplicate frames must not duplicate the question. Replies to async messages
-   must target the original active turn, never start a new task.
+   must target the original active turn, never start a new task. Inspect the
+   async steer: each answer has its original indexed questionItemId, question
+   text and answer, and the closing tag is followed by a newline.
+   Select without submitting: no receipt. Retry after a simulated failure,
+   double-tap submit and verify one successful request and a short-lived
+   “Answer sent to the current task” receipt. Change threads or reload:
+   the receipt must not follow. Answer first in Desktop (trailing newline),
+   then replay the same question. The mobile card stays closed and no local
+   success receipt appears for the remote answer.
 6. Keep a markdown link visible in the isolated TestChat transcript during
    the question. Verify its label, local browse URL and absolute-path title.
+7. Leave a mobile tab open while restarting only the test bridge. After
+   reconnecting with a lower event sequence number, send an optional question
+   from the other client. The card must appear without reloading the page.
+   Drop a question event, then load a fast or live snapshot: only this
+   thread's pending questions should reappear, without blocking the composer.
+   Resolve one while a snapshot is in flight and verify it stays dismissed.
+8. Tap Skip with no choice and again in a new question after typing a draft.
+   Verify no draft, default option or fake user message is submitted. A blocking
+   request resolves with an empty answer map and the turn resumes. An optional
+   message closes across web tabs without steering. Retry after a simulated
+   network error; the previous choice or text must still be available.
+9. In a two-question card, skip the first and answer the second. Check that
+   only the original second ID is present. Repeat in reverse order: the final
+   button reads Skip & send and submits just the first answer.
 
 #### Cleanup
 - Close temporary clients and stop only the test containers. Discard the

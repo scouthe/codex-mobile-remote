@@ -1998,17 +1998,24 @@ function listImportedThreadsFromStateDb(): Array<Record<string, unknown>> {
     substr(coalesce(title, ''), 1, 300) AS title, cli_version,
     substr(coalesce(first_user_message, ''), 1, 300) AS first_user_message,
     archived, has_user_event, thread_source`
+  // Keep internal approvals out of both recovery windows before LIMIT. Legacy
+  // databases only identify Guardian in source; ordinary sources are plain text.
+  const visibleSession = `archived = 0 AND replace(rollout_path, '\\', '/') LIKE '%/sessions/%'
+    AND thread_source IS NOT 'guardian_review'
+    AND CASE WHEN json_valid(source) THEN
+      coalesce(json_extract(source, '$.subagent.other'), json_extract(source, '$.subAgent.other'))
+    END IS NOT 'guardian'`
   const sql = `
 SELECT * FROM (
   SELECT ${columns} FROM threads
-  WHERE archived = 0 AND replace(rollout_path, '\\', '/') LIKE '%/sessions/%'
+  WHERE ${visibleSession}
     AND (first_user_message != '' OR title != '')
   ORDER BY updated_at DESC LIMIT 200
 )
 UNION ALL
 SELECT * FROM (
   SELECT ${columns} FROM threads
-  WHERE archived = 0 AND replace(rollout_path, '\\', '/') LIKE '%/sessions/%'
+  WHERE ${visibleSession}
     AND has_user_event = 0 AND thread_source = 'user'
     AND (first_user_message IS NULL OR first_user_message = '')
     AND (title IS NULL OR title = '')
@@ -6551,6 +6558,7 @@ type StoredQueuedMessage = Partial<ModelSettings> & {
 type ThreadQueueState = Record<string, StoredQueuedMessage[]>
 
 type TaskSnapshotResponse = {
+  pendingQuestions: PendingServerRequest[]
   progress?: TaskProgress
   taskState: 'queued' | 'starting' | 'running' | 'waiting_approval' | 'waiting_user_input' | 'steering' | 'completed' | 'failed' | 'canceled'
   activeTurnId: string
@@ -6973,8 +6981,17 @@ export function buildTaskSnapshotResponse(
     else finishedAt = markerIso
   }
 
+  // Optional prompts do not block the turn or belong in activeRequest.
+  // Carry the original request keys so even a bounded fast read can restore
+  // the card after missed events without extracting it from chat text.
+  const pendingQuestions = (sessionActivity?.known ? sessionActivity.inProgress : isInProgress)
+    ? pendingRequests.filter(row => !isBlockingRequest(row)
+      && readTaskRequestThreadId(row) === threadId
+      && (!activeTurnId || asRecord(row.params)?.turnId === activeTurnId))
+    : []
   return {
     taskState: state,
+    pendingQuestions,
     ...(progress && progress.turnId === activeTurnId ? { progress } : {}),
     activeTurnId,
     terminalTurnId,
@@ -8465,7 +8482,8 @@ export class AppServerProcess {
     if (item.type === 'userMessage' && Array.isArray(item.content)) {
       for (const part of item.content) {
         const text = readNonEmptyString(asRecord(part)?.text)
-        const markup = /^<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>$/.exec(text)
+        // Desktop terminates the envelope with a newline; older mobile replies did not.
+        const markup = /^<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>$/.exec(text.trim())
         if (!markup) continue
         try {
           const answers: unknown = JSON.parse(markup[1])
@@ -8502,15 +8520,28 @@ export class AppServerProcess {
     const turnId = readNonEmptyString(params?.turnId)
     const values = asRecord(asRecord(result)?.answers)
     const questions = Array.isArray(params?.questions) ? params.questions : []
-    const answers = questions.map((_, i) => {
-      const entries = asRecord(values?.[i])?.answers
-      if (!Array.isArray(entries) || !readNonEmptyString(entries[0])) throw new Error('Answer every question')
-      return { questionItemId: JSON.stringify(['request_user_input_async', params?.itemId, i]), answer: entries[0] }
+    if (!values) throw new Error('Missing question answers')
+    const answers = Object.entries(values).map(([id, value]) => {
+      const i = Number(id)
+      if (!Number.isInteger(i) || i < 0 || i >= questions.length || String(i) !== id) {
+        throw new Error('Unknown question ID')
+      }
+      // Desktop sends both the question ID and the original prompt.
+      // Take the prompt from the pending request, never from the browser reply.
+      const question = readNonEmptyString(asRecord(questions[i])?.question)
+      const entries = asRecord(value)?.answers
+      if (!question || !Array.isArray(entries) || !readNonEmptyString(entries[0])) throw new Error('Invalid question answer')
+      return { questionItemId: JSON.stringify(['request_user_input_async', params?.itemId, i]), question, answer: entries[0] }
     })
     const text = '<send_user_message_question_reply>\n' + JSON.stringify(answers).replace(/</g, '\\u003c')
-      + '\n</send_user_message_question_reply>'
+      + '\n</send_user_message_question_reply>\n'
     await this.threadBroker.runExclusive(threadId, async () => {
       if (this.pendingServerRequests.get(request.id) !== request) throw new Error('This request is no longer pending')
+      // Async prompts are optional. A skip is not a new instruction to Codex.
+      if (!answers.length) {
+        this.closeRequest(request.id, 'skipped', threadId)
+        return
+      }
       await this.rpc('turn/steer', { threadId, expectedTurnId: turnId, input: [{ type: 'text', text }] })
       if (this.pendingServerRequests.get(request.id) === request) this.closeRequest(request.id, 'manual', threadId)
     })

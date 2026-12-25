@@ -58,6 +58,44 @@ describe('forked thread list recovery', () => {
       .toEqual({ data: [current] })
   })
 
+  it('excludes current and legacy Guardian threads before the supplement limit, not by title', async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'codex-guardian-list-'))
+    process.env.CODEX_HOME = codexHome
+    try {
+      const database = join(codexHome, 'state_5.sqlite')
+      const sql = `
+        CREATE TABLE threads (id TEXT, rollout_path TEXT, created_at INTEGER, updated_at INTEGER,
+          source TEXT, model_provider TEXT, cwd TEXT, title TEXT, cli_version TEXT,
+          first_user_message TEXT, archived INTEGER, has_user_event INTEGER, thread_source TEXT);
+        INSERT INTO threads VALUES
+          ('modern', '/sessions/modern.jsonl', 1, 400, 'cli', 'custom',
+            '/tmp/project', 'Internal approval', '', '', 0, 0, 'guardian_review'),
+          ('legacy', '/sessions/legacy.jsonl', 1, 399, '{"subagent":{"other":"guardian"}}', 'custom',
+            '/tmp/project', 'Guardian review', '', '', 0, 0, 'subagent'),
+          ('legacy-null', '/sessions/legacy-null.jsonl', 1, 398, '{"subAgent": {"other": "guardian"}}', 'custom',
+            '/tmp/project', 'Internal', '', '', 0, 0, NULL),
+          ('same-title', '/sessions/user.jsonl', 1, 1, 'vscode', 'custom',
+            '/tmp/project', 'Guardian review', '', 'Hello', 0, 1, 'user'),
+          ('imported', '/sessions/imported.jsonl', 1, 2, 'cli', 'custom',
+            '/tmp/project', 'Imported', '', '', 0, 0, NULL);
+        WITH RECURSIVE n(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM n WHERE i < 200)
+        INSERT INTO threads SELECT 'chat-'||i, '/sessions/'||i||'.jsonl', 1, i, 'cli', 'custom',
+          '/tmp/project', 'Chat', '', 'Hello', 0, 1, 'user' FROM n;
+      `
+      expect(spawnSync('sqlite3', [database, sql]).status).toBe(0)
+      const result = mergeImportedThreadsIntoThreadListResult({ data: [], nextCursor: 'next' }) as {
+        data: Array<{ id: string }>; nextCursor: string
+      }
+      const ids = result.data.map(row => row.id)
+      expect(ids).toHaveLength(200)
+      expect(ids.slice(0, 3)).toEqual(['chat-200', 'chat-199', 'chat-198'])
+      expect(ids.slice(-2)).toEqual(['imported', 'same-title'])
+      expect(result.nextCursor).toBe('next')
+    } finally {
+      await rm(codexHome, { recursive: true, force: true })
+    }
+  })
+
   it('lists an unsent fork but not an ordinary empty thread, and avoids duplicates after first send', async () => {
     const codexHome = await mkdtemp(join(tmpdir(), 'codex-fork-list-'))
     const sessions = join(codexHome, 'sessions')
