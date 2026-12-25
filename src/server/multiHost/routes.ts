@@ -5,6 +5,7 @@ import { HubStore } from './store.js'
 import { HostManager } from './manager.js'
 import { HubError } from './transport.js'
 import { streamThread } from './stream.js'
+import { OrdinaryDevices } from './ordinary.js'
 
 const display = z.string().trim().max(40).regex(/^[^\x00-\x1f]*$/)
 const scopeSchema = z.object({ hostId: uuid, deviceId: uuid, instanceEpoch: uuid })
@@ -53,7 +54,7 @@ async function dispatch(manager: HostManager, data: z.infer<typeof input>, res: 
   }
 }
 
-async function body(req: IncomingMessage) {
+async function body<T>(req: IncomingMessage, schema: z.ZodType<T>): Promise<T> {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new HubError('INVALID_REQUEST')
   let bytes = 0
   const chunks: Buffer[] = []
@@ -61,11 +62,22 @@ async function body(req: IncomingMessage) {
     if ((bytes += chunk.length) > 1 << 20) throw new HubError('INVALID_REQUEST', 413)
     chunks.push(chunk)
   }
-  try { return input.parse(JSON.parse(Buffer.concat(chunks).toString())) }
+  try { return schema.parse(JSON.parse(Buffer.concat(chunks).toString())) }
   catch { throw new HubError('INVALID_REQUEST') }
 }
 
-export function createHubBridge(auth: { hasPassword(): boolean; isRequestAuthorized(req: IncomingMessage): boolean }, store?: HubStore) {
+const ordinaryInput = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('list') }).strict(),
+  z.object({ op: z.literal('pair'), link: z.string().max(4096) }).strict(),
+  z.object({ op: z.literal('verify'), deviceId: z.string().uuid() }).strict(),
+  z.object({ op: z.literal('remove'), deviceId: z.string().uuid() }).strict(),
+])
+export function createHubBridge(
+  auth: { hasPassword(): boolean; isRequestAuthorized(req: IncomingMessage): boolean },
+  store?: HubStore,
+  options: { ordinaryOnly?: boolean; devices?: OrdinaryDevices } = {},
+) {
+  let ordinary = options.devices
   let manager: HostManager | undefined
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!auth.hasPassword()) throw new HubError('PASSWORD_REQUIRED', 403)
@@ -74,6 +86,17 @@ export function createHubBridge(auth: { hasPassword(): boolean; isRequestAuthori
     if (req.headers['sec-fetch-site'] === 'cross-site'
       || (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)) throw new HubError('PERMISSION_DENIED', 403)
     const url = new URL(req.url!, 'http://localhost')
+    if (url.pathname === '/hub-api/ordinary' && req.method === 'POST') {
+      const data = await body(req, ordinaryInput)
+      ordinary ??= new OrdinaryDevices()
+      if (data.op === 'pair') await ordinary.pair(data.link)
+      if (data.op === 'verify') await ordinary.verify(data.deviceId)
+      if (data.op === 'remove') ordinary.remove(data.deviceId)
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      res.end(JSON.stringify(ordinary.list()))
+      return
+    }
+    if (options.ordinaryOnly) throw new HubError('PERMISSION_DENIED', 403)
     manager ??= new HostManager(store ?? new HubStore())
     if (req.method === 'GET' && url.pathname === '/hub-api/events') {
       const query = Object.fromEntries(url.searchParams)
@@ -81,7 +104,7 @@ export function createHubBridge(auth: { hasPassword(): boolean; isRequestAuthori
       return streamThread(manager, scope, scope.threadId, res, authorized)
     }
     if (req.method !== 'POST' || url.pathname !== '/hub-api/call') throw new HubError('INVALID_REQUEST')
-    const result = await dispatch(manager, await body(req), res)
+    const result = await dispatch(manager, await body(req, input), res)
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
     res.end(JSON.stringify(result))
   }

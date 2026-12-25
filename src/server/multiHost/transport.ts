@@ -19,20 +19,39 @@ export function privateAddress(address: string) {
     || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127))
 }
 
-export function parsePairLink(link: string) {
+function parseEndpoint(link: string) {
   const invalid = new HubError('INVALID_PAIR_LINK')
   let url: URL
   try { url = new URL(link) } catch { throw invalid }
   const params = new URLSearchParams(url.hash.slice(1))
-  const hostId = params.get('hostId')
   const code = params.get('pair')
   const fingerprint = params.get('fp')?.toLowerCase()
   if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search
     || !url.port || url.port === '0' || !(privateAddress(url.hostname) || /\.(local|ts\.net)$/.test(url.hostname))
-    || ['hub','hostId','pair','fp'].some(key => params.getAll(key).length !== 1)
-    || params.get('hub') !== '1' || !hostId || !uuid.safeParse(hostId).success
+    || ['pair','fp'].some(key => params.getAll(key).length !== 1)
+    || params.has('token')
     || !code || !/^[A-HJKMNP-Z2-9]{8}$/.test(code) || !fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint)) throw invalid
-  return { origin: url.origin, hostId, code, fingerprint }
+  return { origin: url.origin, params, code, fingerprint }
+}
+
+export function parsePairLink(link: string) {
+  const { params, ...endpoint } = parseEndpoint(link)
+  const hostId = params.get('hostId')
+  if (params.getAll('hostId').length !== 1 || params.getAll('hub').length !== 1
+    || params.get('hub') !== '1' || !hostId || !uuid.safeParse(hostId).success) throw new HubError('INVALID_PAIR_LINK')
+  return { ...endpoint, hostId }
+}
+
+export function parseOrdinaryLink(link: string) {
+  const { params, ...endpoint } = parseEndpoint(link)
+  if (params.has('hub') || params.has('hostId')) throw new HubError('INVALID_PAIR_LINK')
+  return endpoint
+}
+
+export function channel(origin: string): 'lan' | 'tailscale' {
+  const { hostname } = new URL(origin)
+  const [a, b] = hostname.split('.').map(Number)
+  return hostname.endsWith('.ts.net') || (a === 100 && b >= 64 && b <= 127) ? 'tailscale' : 'lan'
 }
 
 // Self-signed LAN endpoints: hand the socket to HTTP/ws ONLY after validating

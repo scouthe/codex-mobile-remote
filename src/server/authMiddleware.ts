@@ -157,10 +157,11 @@ function pruneExpiredSessions(validTokens: Map<string, number>): boolean {
   return changed
 }
 
-function buildSessionCookie(token: string, expiresAt: number): string {
+function buildSessionCookie(token: string, expiresAt: number, isolated = false): string {
   const maxAgeSeconds = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))
   return [
-    `${TOKEN_COOKIE}=${token}`,
+    `${isolated ? '__Host-hub_identity' : TOKEN_COOKIE}=${token}`,
+    ...(isolated ? ['Secure'] : []),
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
@@ -174,19 +175,20 @@ function isAuthorizedByRequestLike(
   hostHeader: string | undefined,
   cookieHeader: string | undefined,
   validTokens: Map<string, number>,
+  isolated = false,
 ): boolean {
   const remote = remoteAddress ?? ''
   // SSH reverse tunnels terminate on loopback, so remoteAddress alone is not enough
   // to prove this is a direct local browser request.
-  if (isLocalhostRemote(remote) && isLocalhostHost(hostHeader ?? '')) {
+  if (!isolated && isLocalhostRemote(remote) && isLocalhostHost(hostHeader ?? '')) {
     return true
   }
-  if (isTrustedTailscaleRemote(remote)) {
+  if (!isolated && isTrustedTailscaleRemote(remote)) {
     return true
   }
 
   const cookies = parseCookies(cookieHeader)
-  const token = cookies[TOKEN_COOKIE]
+  const token = cookies[isolated ? '__Host-hub_identity' : TOKEN_COOKIE]
   if (!token) return false
   const expiresAt = validTokens.get(token)
   return typeof expiresAt === 'number' && expiresAt > Date.now()
@@ -331,6 +333,8 @@ export type AuthSession = {
 }
 
 export type AuthSessionOptions = {
+  /** HTTPS pairing-only listener: separate in-memory sessions and no network bypass. */
+  isolated?: boolean
   password?: string
   setupRequired?: boolean
   persistPassword?: (password: string) => Promise<void>
@@ -343,7 +347,9 @@ export function createAuthSession(passwordOrOptions: string | AuthSessionOptions
   let password = options.password ?? ''
   let setupRequired = options.setupRequired === true
   let lanOnly = options.lanOnly === true
-  const validTokens = password ? readPersistedSessions() : new Map<string, number>()
+  const isolated = options.isolated === true
+  if (isolated && (!password || setupRequired || options.persistPassword)) throw new Error('Isolated mode needs a fixed password')
+  const validTokens = password && !isolated ? readPersistedSessions() : new Map<string, number>()
   const loginAttempts = new Map<string, { failures: number; lockedUntil: number }>()
   if (pruneExpiredSessions(validTokens)) {
     tryPersistSessions(validTokens)
@@ -453,7 +459,7 @@ export function createAuthSession(passwordOrOptions: string | AuthSessionOptions
   }
 
   const middleware: RequestHandler = (req: Request, res: Response, next: NextFunction): void => {
-    if (password && pruneExpiredSessions(validTokens)) {
+    if (password && pruneExpiredSessions(validTokens) && !isolated) {
       tryPersistSessions(validTokens)
     }
 
@@ -501,7 +507,7 @@ export function createAuthSession(passwordOrOptions: string | AuthSessionOptions
       return
     }
 
-    if (isAuthorizedByRequestLike(req.socket.remoteAddress, req.headers.host, req.headers.cookie, validTokens)) {
+    if (isAuthorizedByRequestLike(req.socket.remoteAddress, req.headers.host, req.headers.cookie, validTokens, isolated)) {
       if (handleAuthorizedSecurityRoute(req, res)) return
       next()
       return
@@ -556,8 +562,8 @@ export function createAuthSession(passwordOrOptions: string | AuthSessionOptions
           const token = randomBytes(32).toString('hex')
           const expiresAt = Date.now() + SESSION_TTL_MS
           validTokens.set(token, expiresAt)
-          tryPersistSessions(validTokens)
-          res.setHeader('Set-Cookie', buildSessionCookie(token, expiresAt))
+          if (!isolated) tryPersistSessions(validTokens)
+          res.setHeader('Set-Cookie', buildSessionCookie(token, expiresAt, isolated))
           res.json({ ok: true })
         } catch {
           res.status(500).json({ error: 'Failed to create login session' })
@@ -567,7 +573,7 @@ export function createAuthSession(passwordOrOptions: string | AuthSessionOptions
     }
 
     // Handle one-click auth links like /password=<value>
-    if (req.method === 'GET' && req.path.startsWith('/password=')) {
+    if (!isolated && req.method === 'GET' && req.path.startsWith('/password=')) {
       const clientKey = loginClientKey(req)
       const remaining = remainingCooldownMs(clientKey)
       if (remaining > 0) {
@@ -602,7 +608,7 @@ export function createAuthSession(passwordOrOptions: string | AuthSessionOptions
     isRequestAuthorized: (req: IncomingMessage) => setupRequired
       ? false
       : password
-        ? isAuthorizedByRequestLike(req.socket.remoteAddress, req.headers.host, req.headers.cookie, validTokens)
+        ? isAuthorizedByRequestLike(req.socket.remoteAddress, req.headers.host, req.headers.cookie, validTokens, isolated)
         : !lanOnly || isTrustedLanRequest(req.socket.remoteAddress, req.headers.host),
     hasPassword: () => password.length > 0,
   }
