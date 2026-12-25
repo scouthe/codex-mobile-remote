@@ -3648,15 +3648,20 @@ function resolvePreferredLocalCwd(projectName: string, fallbackCwd = ''): string
   return candidate || resolveWorkspaceRootCwd(projectName) || fallbackCwd.trim()
 }
 
+async function openNewThreadComposer(): Promise<void> {
+  // An explicit "new chat" also starts fresh when the previous draft was never sent.
+  void updateSelectedSpeedMode('standard', '__new-thread__')
+  if (isMobile.value) setSidebarCollapsed(true)
+  if (!isHomeRoute.value) await router.push({ name: 'home' })
+}
+
 function onStartNewThread(projectName: string): void {
   const projectGroup = projectGroups.value.find((group) => group.projectName === projectName)
   const projectCwd = resolvePreferredLocalCwd(projectName, projectGroup?.threads[0]?.cwd?.trim() ?? '')
   if (projectCwd) {
     newThreadCwd.value = projectCwd
   }
-  if (isMobile.value) setSidebarCollapsed(true)
-  if (isHomeRoute.value) return
-  void router.push({ name: 'home' })
+  void openNewThreadComposer()
 }
 
 function onBrowseThreadFiles(threadId: string): void {
@@ -3838,10 +3843,7 @@ async function onCreateProjectWorktree(projectName: string): Promise<void> {
     pinProjectToTop(getProjectOrderNameForPath(normalizedPath))
     await loadWorkspaceRootOptionsState()
     await refreshDefaultProjectName()
-    if (isMobile.value) setSidebarCollapsed(true)
-    if (!isHomeRoute.value) {
-      await router.push({ name: 'home' })
-    }
+    await openNewThreadComposer()
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to create worktree.'
     window.alert(message)
@@ -3862,17 +3864,13 @@ function onStartNewThreadFromToolbar(): void {
     newThreadCwd.value = resolvedCwd
   }
   newThreadRuntime.value = 'local'
-  if (isMobile.value) setSidebarCollapsed(true)
-  if (isHomeRoute.value) return
-  void router.push({ name: 'home' })
+  void openNewThreadComposer()
 }
 
 function onStartProjectlessNewChat(): void {
   newThreadCwd.value = ''
   newThreadRuntime.value = 'local'
-  if (isMobile.value) setSidebarCollapsed(true)
-  if (isHomeRoute.value) return
-  void router.push({ name: 'home' })
+  void openNewThreadComposer()
 }
 
 async function loadGitRepoStatus(cwdRaw: string): Promise<void> {

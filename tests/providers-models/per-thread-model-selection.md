@@ -72,8 +72,14 @@ keep the tablet sidebar open, and arrange for one model to have no Fast tier.
 3. Reload and verify the confirmed speed. Simulate a Desktop settings update
    and check the bolt follows it without echoing another write. Select the
    unsupported model and verify the bolt disappears.
-4. On a new draft, toggle Fast before sending. No thread settings RPC should
-   occur until a thread exists; check the tier on the first turn.
+4. Mock `config/read` with `service_tier: "fast"`. Open a new draft: the bolt
+   must be off. Toggle it on, then click New thread without sending: it must
+   be off again. No settings RPC should be issued for a draft.
+5. On a draft, enable Fast and send via the mock. Then start another chat
+   without toggling Fast. Verify both `thread/start` and the first `turn/start`
+   carry the model's priority tier for the first chat and explicit
+   `serviceTier: null` for the second. Reopen the first chat: its bolt stays on.
+   No global settings, model or reasoning effort should be changed.
 
 Cleanup: close test contexts and discard the fixtures. Never send a real
 priority request to validate the UI.
