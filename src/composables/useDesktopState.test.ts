@@ -2366,6 +2366,28 @@ describe.sequential('pending request state hydration', () => {
     expect(state.selectedTaskSnapshot.value?.activeRequest).toBeNull()
   })
 
+  it('does not restore a question resolved during a fast snapshot read', async () => {
+    installTestWindow()
+    gatewayMocks.getThreadGroupsPage.mockImplementation(() => new Promise(() => {}))
+    gatewayMocks.getPendingServerRequests.mockResolvedValue([])
+    const state = useDesktopState()
+    state.primeSelectedThread('q')
+    state.startPolling()
+    const emit = gatewayMocks.subscribeCodexNotifications.mock.calls.at(-1)![0]
+    gatewayMocks.getThreadFastDetail.mockImplementationOnce(async () => {
+      emit({ method: 'server/request/resolved', params: { id: asyncQuestion.id, requestKey: asyncQuestion.requestKey } })
+      return {
+        messages: [], inProgress: true, activeTurnId: 'a', taskState: 'running', activeRequest: null,
+        partial: true, fullHydrationDeferred: true, hasMoreOlder: false, turnIndexByTurnId: {},
+        pendingQuestions: [asyncQuestion], sessionActivityKnown: true,
+      }
+    })
+    await state.loadMessages('q')
+    expect(gatewayMocks.getThreadFastDetail).toHaveBeenCalledWith('q')
+    expect(state.selectedThreadServerRequests.value).toEqual([])
+    state.stopPolling()
+  })
+
   it('applies sidebar request flags after reconnect hydration', async () => {
     installTestWindow()
     let notificationHandler: ((notification: { method: string; params?: unknown }) => void) | null = null
