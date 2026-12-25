@@ -9,6 +9,7 @@ import { createAuthSession } from './authMiddleware.js'
 import { createPhoneAgentMiddleware } from './phoneAgentMiddleware.js'
 import { createAgentBridge } from './agents/agentRoutes.js'
 import { createDshBridge } from './dshBridge.js'
+import { createHubBridge } from './multiHost/routes.js'
 import { createDirectoryListingHtml, createTextEditorHtml, decodeBrowsePath, getLocalDirectoryListing, isTextEditableFile, normalizeLocalPath } from './localBrowseUi.js'
 import { WebSocketServer, type WebSocket } from 'ws'
 
@@ -94,6 +95,8 @@ export function createServer(options: ServerOptions = {}): ServerInstance {
 
   // 1. Authentication, first-run setup, and explicit LAN-only access policy.
   app.use(authSession.middleware)
+  const hub = createHubBridge(authSession)
+  app.use(hub.middleware)
   app.use(agents.middleware)
   app.use(dsh.middleware)
 
@@ -269,7 +272,7 @@ export function createServer(options: ServerOptions = {}): ServerInstance {
 
   return {
     app,
-    dispose: () => { dsh.dispose(); phoneAgent.dispose(); bridge.dispose(); void agents.dispose() },
+    dispose: () => { hub.dispose(); dsh.dispose(); phoneAgent.dispose(); bridge.dispose(); void agents.dispose() },
     attachWebSocket: (server: HttpServer) => {
       const wss = new WebSocketServer({ noServer: true })
 

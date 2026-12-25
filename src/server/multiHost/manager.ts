@@ -1,0 +1,280 @@
+import { z } from 'zod'
+import {
+  capabilities, identity, paired, projects, page, snapshot, earlier, queued,
+  threadId, requestKey, type Host, type Action, type Pending,
+} from '../../shared/hub.js'
+import { call, HubError, parsePairLink } from './transport.js'
+import { HubStore, type RecordHost, type Tracked } from './store.js'
+
+export type Connection = { host: Host; record: RecordHost; stop: AbortController }
+export type Scope = { hostId: string; deviceId: string; instanceEpoch: string }
+export const remotePath = (id: string) => '/api/threads/' + threadId.parse(id)
+
+function publicHost(record: RecordHost): Host {
+  const { hostId, deviceId, name, origin } = record
+  return { hostId, deviceId, name, origin, state: record.token ? 'disconnected' : 'revoked', role: 'view', instanceEpoch: null }
+}
+
+export function verifyReceipt(result: unknown, id: string, action: Action) {
+  const row = z.object({
+    threadId, clientRequestId: z.string(), intent: z.string().optional(),
+    disposition: z.string(), turnId: z.string().regex(/\S/).optional(),
+    queueItemId: z.string().regex(/\S/).optional(), replayed: z.boolean(),
+  }).safeParse(result)
+  const r = row.data
+  const unknown = new HubError('RESULT_UNKNOWN', 502)
+  if (!r || r.threadId !== id || r.clientRequestId !== action.clientRequestId) throw unknown
+  if ('expectedTurnId' in action) {
+    if (action.expectedTurnId !== r.turnId || r.queueItemId) throw unknown
+    if ('intent' in action
+      ? r.intent !== 'steer' || r.disposition !== 'steered'
+      : r.intent !== undefined || r.disposition !== 'interrupt_requested') throw unknown
+  } else if (action.intent !== r.intent || !(r.disposition === 'started' && r.turnId && !r.queueItemId
+    || r.intent === 'queue' && r.disposition === 'queued' && r.queueItemId && !r.turnId)) throw unknown
+  return r
+}
+
+export class HostManager {
+  private readonly connections = new Map<string, Connection>()
+  private readonly connecting = new Map<string, Promise<Host>>()
+  private readonly pairing = new Set<string>()
+  private readonly replying = new Set<string>()
+  private closed = false
+
+  constructor(readonly store: HubStore, private readonly send = call) {
+    for (const record of store.records) this.install(record)
+  }
+
+  private install(record: RecordHost) {
+    const c = { record, host: publicHost(record), stop: new AbortController() }
+    this.connections.set(record.hostId, c)
+    return c
+  }
+
+  list() {
+    return [...this.connections.values()].map(c => c.host)
+  }
+
+  private get(id: string) {
+    const c = this.connections.get(id)
+    if (!c || this.closed) throw new HubError('HOST_NOT_FOUND', 404)
+    return c
+  }
+
+  private async handshake(record: RecordHost, signal?: AbortSignal): Promise<Host> {
+    if (!record.token) throw new HubError('DEVICE_REVOKED', 401)
+    const me = identity.safeParse(await this.send(record, '/api/me', undefined, signal))
+    if (!me.success || me.data.id !== record.deviceId || me.data.hub.hostId !== record.hostId) {
+      throw new HubError('BINDING_MISMATCH', 403)
+    }
+    const caps = capabilities.safeParse(await this.send(record, '/api/hub/v1/capabilities', undefined, signal))
+    if (!caps.success || caps.data.hostId !== record.hostId || caps.data.deviceId !== record.deviceId) {
+      throw new HubError('BINDING_MISMATCH', 403)
+    }
+    const { desktopOnly, instanceEpoch, capabilities: features, hostName } = caps.data
+    return { ...publicHost(record), role: me.data.role, instanceEpoch, features, name: record.name || hostName,
+      state: !desktopOnly ? 'suspended' : instanceEpoch ? 'online' : 'offline' }
+  }
+
+  async pair(link: string, name: string) {
+    const { hostId, origin, code, fingerprint } = parsePairLink(link)
+    if (this.pairing.has(hostId) || this.connections.get(hostId)?.record.token) throw new HubError('ALREADY_PAIRED', 409)
+    this.pairing.add(hostId)
+    try {
+      const p = paired.safeParse(await this.send({ origin, fingerprint }, '/api/pair', {
+        name: 'Codex Remote · Ubuntu Hub', code, hub: { protocolVersion: 1, desktopOnlyRequired: true, hostId },
+      }))
+      if (!p.success || p.data.hub.hostId !== hostId) throw new HubError('INVALID_BINDING', 403)
+      const record = { hostId, name, origin, fingerprint, deviceId: p.data.device.id, token: p.data.token }
+      const host = await this.handshake(record)
+      if (this.closed) throw new HubError('OFFLINE', 503)
+      record.name = host.name
+      this.store.replace(hostId, record)
+      this.install(record).host = host
+      return host
+    } finally { this.pairing.delete(hostId) }
+  }
+
+  rename(id: string, name: string) {
+    const c = this.get(id)
+    this.store.replace(id, { ...c.record, name })
+    c.record.name = c.host.name = name
+    return c.host
+  }
+
+  remove(id: string) {
+    const c = this.get(id)
+    this.store.replace(id)
+    this.connections.delete(id)
+    this.connecting.delete(id)
+    c.stop.abort()
+  }
+
+  close() {
+    this.closed = true
+    for (const c of this.connections.values()) c.stop.abort()
+  }
+
+  invalidate(c: Connection, code: string) {
+    if (this.connections.get(c.record.hostId) !== c || this.closed) return
+    c.host = { ...publicHost(c.record), state: code === 'DEVICE_REVOKED' ? 'revoked'
+      : code === 'DESKTOP_ONLY_REQUIRED' ? 'suspended'
+      : ['BINDING_MISMATCH', 'CERTIFICATE_MISMATCH', 'PROTOCOL_MISMATCH', 'UNTRUSTED_ENDPOINT'].includes(code)
+        ? 'untrusted' : 'offline' }
+    c.stop.abort()
+    if (code === 'DEVICE_REVOKED') {
+      c.record.token = ''
+      this.store.replace(c.record.hostId, c.record)
+    }
+  }
+
+  connect(id: string): Promise<Host> {
+    const pending = this.connecting.get(id)
+    if (pending) return pending
+    const c = this.get(id)
+    const check = this.handshake(c.record).then(host => {
+      if (this.closed || this.connections.get(id) !== c || !c.record.token) throw new HubError('HOST_CHANGED', 409)
+      if (c.stop.signal.aborted || c.host.instanceEpoch !== host.instanceEpoch || c.host.role !== host.role) {
+        const next = this.install(c.record)
+        next.host = host
+        c.stop.abort()
+      } else c.host = host
+      return host
+    }).catch(err => {
+      this.invalidate(c, err instanceof HubError ? err.code : 'OFFLINE')
+      throw err
+    }).finally(() => {
+      if (this.connecting.get(id) === check) this.connecting.delete(id)
+    })
+    this.connecting.set(id, check)
+    return check
+  }
+
+  current(scope: Scope, role: Host['role'] = 'view') {
+    const c = this.get(scope.hostId)
+    if (c.stop.signal.aborted || c.host.state !== 'online' || c.host.deviceId !== scope.deviceId
+      || c.host.instanceEpoch !== scope.instanceEpoch) throw new HubError('DESKTOP_DISCONNECTED', 409)
+    if (role !== 'view' && c.host.role !== 'full' && c.host.role !== role) throw new HubError('PERMISSION_DENIED', 403)
+    if (!c.host.features?.threads) throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+    return c
+  }
+
+  private async dispatch(scope: Scope, path: string, body?: object) {
+    const c = this.current(scope)
+    try {
+      const result = await this.send({ ...c.record, instanceEpoch: scope.instanceEpoch }, path, body, c.stop.signal)
+      if (c.stop.signal.aborted) throw new HubError(body ? 'RESULT_UNKNOWN' : 'DESKTOP_DISCONNECTED', 409)
+      return result
+    } catch (err) {
+      if (err instanceof HubError && ['DEVICE_REVOKED','DESKTOP_DISCONNECTED','DESKTOP_ONLY_REQUIRED',
+        'PERMISSION_DENIED','DESKTOP_OFFLINE','PROTOCOL_MISMATCH','CERTIFICATE_MISMATCH','UNTRUSTED_ENDPOINT'].includes(err.code)) {
+        this.invalidate(c, err.code)
+      }
+      throw err
+    }
+  }
+
+  async projects(scope: Scope) {
+    if (!this.current(scope, 'message').host.features?.projects) throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+    const data = projects.safeParse(await this.dispatch(scope, '/api/hub/v1/projects'))
+    if (!data.success) throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+    return data.data.projects
+  }
+
+  async listThreads(scope: Scope, cursor: string) {
+    return page.parse(await this.dispatch(scope, '/api/threads?cursor=' + encodeURIComponent(cursor)))
+  }
+
+  async changes(scope: Scope, since: string) {
+    return z.object({ changed: z.boolean(), cursor: z.string().min(1) }).parse(
+      await this.dispatch(scope, '/api/changes?idle=1' + (since ? '&since=' + encodeURIComponent(since) : '')))
+  }
+
+  async view(scope: Scope, id: string) {
+    const v = snapshot.parse(await this.dispatch(scope, remotePath(id) + '?sync=1&viewer=1'))
+    if (v.threadId !== id) throw new HubError('PROTOCOL_MISMATCH')
+    return v
+  }
+
+  async history(scope: Scope, id: string, before: string, cursor: string) {
+    const query = new URLSearchParams({ before })
+    if (cursor) query.set('cursor', cursor)
+    return earlier.parse(await this.dispatch(scope, remotePath(id) + '/earlier?' + query))
+  }
+
+  async queue(scope: Scope, id: string) {
+    if (!this.current(scope).host.features?.queue) throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+    return queued.parse(await this.dispatch(scope, remotePath(id) + '/queue')).items
+  }
+
+  async create(scope: Scope, projectId: string) {
+    const project = (await this.projects(scope)).find(p => p.id === projectId)
+    if (!project) throw new HubError('PROJECT_NOT_FOUND', 404)
+    const result = z.object({ threadId }).safeParse(await this.dispatch(scope, '/api/threads', { cwd: project.cwd }))
+    if (!result.success) throw new HubError('RESULT_UNKNOWN', 502)
+    return result.data
+  }
+
+  async write(scope: Scope, id: string, action: Action) {
+    const f = this.current(scope, 'message').host.features!
+    const isMessage = 'intent' in action
+    if (!(isMessage ? f.messageIntents[action.intent] : f.interrupt)) throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+    const path = '/api/hub/v1/threads/' + threadId.parse(id) + (isMessage ? '/messages' : '/interrupt')
+    const track: Tracked = {
+      id: action.clientRequestId, hostId: scope.hostId, deviceId: scope.deviceId, threadId: id,
+      operation: isMessage ? action.intent : 'interrupt', at: Date.now(), status: 'pending',
+    }
+    this.store.begin(track)
+    try {
+      const receipt = verifyReceipt(await this.dispatch(scope, path, action), id, action)
+      this.store.finish(track, 'confirmed')
+      return receipt
+    } catch (err) {
+      const unknown = !(err instanceof HubError) || ['RESULT_UNKNOWN', 'REQUEST_IN_PROGRESS'].includes(err.code)
+      this.store.finish(track, unknown ? 'unknown' : 'rejected')
+      if (unknown) throw new HubError('RESULT_UNKNOWN', 502)
+      throw err
+    }
+  }
+
+  async reply(scope: Scope, id: string, key: string, answer: unknown) {
+    const { host } = this.current(scope, 'full')
+    if (this.replying.has(key)) throw new HubError('REQUEST_IN_PROGRESS', 409)
+    this.replying.add(key)
+    try {
+      const view = await this.view(scope, id)
+      const pending = view.requests?.find(row => requestKey(host, id, row) === key)
+      if (!pending || pending.params.threadId !== id) throw new HubError('STALE_APPROVAL', 409)
+      const path = replyPath(pending)
+      const input = pending.method === 'item/tool/requestUserInput'
+      const f = this.current(scope, 'full').host.features!
+      if (!path || !(input ? f.userInput : f.approval)) throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+      let body: object
+      if (input) {
+        body = z.object({ answers: z.record(z.string(), z.object({ answers: z.array(z.string()) })) }).strict().parse(answer)
+      } else if (pending.method === 'mcpServer/elicitation/request') {
+        const schema = z.object({ type: z.literal('object'), properties: z.object({}).strict() })
+        if (pending.params.mode !== 'form' || !schema.safeParse(pending.params.requestedSchema).success) {
+          throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+        }
+        const { decision } = z.object({ decision: z.enum(['accept', 'decline']) }).parse(answer)
+        body = { response: { action: decision, content: decision === 'accept' ? {} : null } }
+      } else if (['item/commandExecution/requestApproval','item/fileChange/requestApproval'].includes(pending.method)) {
+        const { decision } = z.object({ decision: z.enum(['accept','decline']) }).parse(answer)
+        if (Array.isArray(pending.params.availableDecisions) && !pending.params.availableDecisions.includes(decision)) {
+          throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+        }
+        body = { decision }
+      } else throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+      await this.dispatch(scope, remotePath(id) + '/requests/' + path, body)
+      return { accepted: true }
+    } finally { this.replying.delete(key) }
+  }
+}
+
+// The legacy route parses JSON scalars before treating an ID as a string.
+function replyPath(row: Pending) {
+  if (typeof row.id === 'number') return Number.isSafeInteger(row.id) ? String(row.id) : null
+  if (!/^[a-zA-Z0-9_-]+$/.test(row.id)) return null
+  try { JSON.parse(row.id); return null } catch { return row.id }
+}

@@ -1,0 +1,124 @@
+import { Agent, request } from 'node:https'
+import { connect } from 'node:tls'
+import { lookup } from 'node:dns'
+import { isIPv4 } from 'node:net'
+import { WebSocket } from 'ws'
+import { uuid } from '../../shared/hub.js'
+
+export class HubError extends Error {
+  constructor(readonly code: string, readonly status = 400) { super(code) }
+}
+
+export type Endpoint = { origin: string; fingerprint: string }
+export type Access = Endpoint & { token?: string; instanceEpoch?: string | null }
+
+export function privateAddress(address: string) {
+  const [a, b] = address.split('.').map(Number)
+  return isIPv4(address) && (a === 10 || (a === 192 && b === 168)
+    || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127))
+}
+
+export function parsePairLink(link: string) {
+  const invalid = new HubError('INVALID_PAIR_LINK')
+  let url: URL
+  try { url = new URL(link) } catch { throw invalid }
+  const params = new URLSearchParams(url.hash.slice(1))
+  const hostId = params.get('hostId')
+  const code = params.get('pair')
+  const fingerprint = params.get('fp')?.toLowerCase()
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search
+    || !url.port || url.port === '0' || !(privateAddress(url.hostname) || /\.(local|ts\.net)$/.test(url.hostname))
+    || ['hub','hostId','pair','fp'].some(key => params.getAll(key).length !== 1)
+    || params.get('hub') !== '1' || !hostId || !uuid.safeParse(hostId).success
+    || !code || !/^[A-HJKMNP-Z2-9]{8}$/.test(code) || !fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint)) throw invalid
+  return { origin: url.origin, hostId, code, fingerprint }
+}
+
+// Self-signed LAN endpoints: hand the socket to HTTP/ws ONLY after validating
+// the exact leaf certificate. Never change Node's global TLS settings.
+export function pinnedAgent(endpoint: Endpoint): Agent {
+  const { hostname, port } = new URL(endpoint.origin)
+  const agent = new Agent({ keepAlive: false, maxCachedSessions: 0 })
+  agent.createConnection = (_, done) => {
+    if (!done) throw new HubError('UNTRUSTED_ENDPOINT')
+    const socket = connect({
+      host: hostname, port: Number(port), minVersion: 'TLSv1.2',
+      servername: isIPv4(hostname) ? undefined : hostname, rejectUnauthorized: false,
+      lookup: (name, opts, finish) => lookup(name, 4, (err, ip) => {
+        if (err || !privateAddress(ip)) return finish(new HubError('UNTRUSTED_ENDPOINT'), '', 4)
+        if (opts.all) return finish(null, [{ address: ip, family: 4 }])
+        finish(null, ip, 4)
+      }),
+    })
+    const failed = (err: Error) => done(err, socket)
+    socket.once('error', failed)
+    socket.setTimeout(8000, () => socket.destroy(new HubError('OFFLINE', 503)))
+    socket.once('secureConnect', () => {
+      socket.setTimeout(0)
+      const hash = socket.getPeerCertificate().fingerprint256?.replaceAll(':', '').toLowerCase()
+      if (!hash || hash !== endpoint.fingerprint) {
+        socket.destroy(new HubError('CERTIFICATE_MISMATCH', 403))
+        return
+      }
+      socket.off('error', failed)
+      done(null, socket)
+    })
+    return undefined
+  }
+  return agent
+}
+
+function headers(access: Access) {
+  return {
+    ...(access.token && { Authorization: 'Bearer ' + access.token }),
+    ...(access.instanceEpoch && { 'X-Hub-Instance-Epoch': access.instanceEpoch }),
+  }
+}
+
+export function openStream(access: Access, path: string) {
+  return new WebSocket(access.origin.replace(/^https:/, 'wss:') + path, {
+    agent: pinnedAgent(access), headers: headers(access),
+    perMessageDeflate: false, followRedirects: false, handshakeTimeout: 12000, maxPayload: 16 << 20,
+  })
+}
+
+export async function call(access: Access, path: string, body?: object, signal?: AbortSignal): Promise<unknown> {
+  const payload = body && Buffer.from(JSON.stringify(body))
+  if (payload && payload.length > 1 << 20) throw new HubError('INVALID_REQUEST', 413)
+  const unknown = new HubError(payload ? 'RESULT_UNKNOWN' : 'OFFLINE', payload ? 502 : 503)
+  return new Promise((resolve, reject) => {
+    const req = request(access.origin + path, {
+      agent: pinnedAgent(access), signal, method: payload ? 'POST' : 'GET',
+      headers: { ...headers(access), ...(payload && {
+        'Content-Type': 'application/json', 'Content-Length': payload.length,
+      }) },
+    }, res => {
+      const chunks: Buffer[] = []
+      let bytes = 0
+      res.on('data', (buf: Buffer) => {
+        if ((bytes += buf.length) > 16 << 20) return res.destroy()
+        chunks.push(buf)
+      })
+      res.on('error', () => reject(unknown))
+      res.once('end', () => {
+        try {
+          const json = JSON.parse(Buffer.concat(chunks).toString())
+          const status = res.statusCode || 502
+          if (status === 200 && json?.ok === true) return resolve(json.data)
+          const code = json?.error?.code ?? json?.code
+          if (status === 401) return reject(new HubError('DEVICE_REVOKED', 401))
+          if (status >= 400 && typeof code === 'string' && /^[A-Z_]{2,48}$/.test(code)) {
+            return reject(new HubError(code, status))
+          }
+          if (status === 403) return reject(new HubError('PERMISSION_DENIED', 403))
+          if (status === 400 && path === '/api/pair') return reject(new HubError('PAIR_REJECTED'))
+          reject(unknown)
+        } catch { reject(unknown) }
+      })
+    })
+    const timer = setTimeout(() => req.destroy(unknown), path.startsWith('/api/changes') ? 50000 : 18000)
+    req.once('close', () => clearTimeout(timer))
+    req.on('error', err => reject(err instanceof HubError ? err : unknown))
+    req.end(payload)
+  })
+}

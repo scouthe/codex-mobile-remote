@@ -5,6 +5,7 @@ import { createPhoneAgentMiddleware } from "./src/server/phoneAgentMiddleware";
 import { createAgentBridge } from "./src/server/agents/agentRoutes";
 import { createDshBridge } from "./src/server/dshBridge";
 import { createAuthSession } from "./src/server/authMiddleware";
+import { createHubBridge } from "./src/server/multiHost/routes";
 import { resolveWebPassword } from "./src/server/passwordSetupStore";
 import { createDirectoryListingHtml, createTextEditorHtml, decodeBrowsePath, getLocalDirectoryListing, isTextEditableFile, normalizeLocalPath } from "./src/server/localBrowseUi";
 import tailwindcss from "@tailwindcss/vite";
@@ -156,6 +157,8 @@ export default defineConfig({
           lanOnly: webPassword.source === "skipped",
         });
         const agents = createAgentBridge({ isAuthorized: dshAuth.isRequestAuthorized });
+        const hub = createHubBridge(dshAuth);
+        server.middlewares.use(hub.middleware);
         server.middlewares.use(agents.middleware);
         const dsh = createDshBridge();
         server.middlewares.use((req, res, next) => {
@@ -437,6 +440,7 @@ export default defineConfig({
         server.middlewares.use(bridge);
         server.httpServer?.once("close", () => {
           bridge.dispose();
+          hub.dispose();
           void agents.dispose();
           dsh.dispose();
         });

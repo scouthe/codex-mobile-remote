@@ -1,0 +1,96 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { z } from 'zod'
+import { interrupt, message, threadId, uuid } from '../../shared/hub.js'
+import { HubStore } from './store.js'
+import { HostManager } from './manager.js'
+import { HubError } from './transport.js'
+import { streamThread } from './stream.js'
+
+const display = z.string().trim().max(40).regex(/^[^\x00-\x1f]*$/)
+const scopeSchema = z.object({ hostId: uuid, deviceId: uuid, instanceEpoch: uuid })
+const cursor = z.string().max(16384).default('')
+const input = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('list') }),
+  z.object({ op: z.literal('pair'), link: z.string().max(4096), name: display }),
+  z.object({ op: z.literal('rename'), hostId: uuid, name: display.min(1) }),
+  z.object({ op: z.literal('remove'), hostId: uuid }),
+  z.object({ op: z.literal('connect'), hostId: uuid }),
+  z.object({ op: z.literal('acknowledge'), hostId: uuid, id: uuid }),
+  scopeSchema.extend({ op: z.literal('projects') }),
+  scopeSchema.extend({ op: z.literal('create'), projectId: z.string().min(1) }),
+  scopeSchema.extend({ op: z.literal('listThreads'), cursor }),
+  scopeSchema.extend({ op: z.literal('changes'), since: cursor }),
+  scopeSchema.extend({ op: z.literal('view'), threadId }),
+  scopeSchema.extend({ op: z.literal('queue'), threadId }),
+  scopeSchema.extend({ op: z.literal('history'), threadId, before: z.string().min(1), cursor }),
+  scopeSchema.extend({ op: z.literal('message'), threadId, action: message }),
+  scopeSchema.extend({ op: z.literal('interrupt'), threadId, action: interrupt }),
+  scopeSchema.extend({ op: z.literal('reply'), threadId, key: z.string().min(1), answer: z.unknown() }),
+])
+
+async function dispatch(manager: HostManager, data: z.infer<typeof input>) {
+  switch (data.op) {
+    case 'list': return { hosts: manager.list(), unknown: manager.store.actions.filter(a => a.status === 'unknown') }
+    case 'pair': return manager.pair(data.link, data.name)
+    case 'connect': return manager.connect(data.hostId)
+    case 'rename': return manager.rename(data.hostId, data.name)
+    case 'remove': manager.remove(data.hostId); return {}
+    case 'acknowledge': manager.store.acknowledge(data.hostId, data.id); return {}
+    case 'projects': return manager.projects(data)
+    case 'create': return manager.create(data, data.projectId)
+    case 'listThreads': return manager.listThreads(data, data.cursor)
+    case 'changes': return manager.changes(data, data.since)
+    case 'view': return manager.view(data, data.threadId)
+    case 'history': return manager.history(data, data.threadId, data.before, data.cursor)
+    case 'queue': return manager.queue(data, data.threadId)
+    case 'message':
+    case 'interrupt': return manager.write(data, data.threadId, data.action)
+    case 'reply': return manager.reply(data, data.threadId, data.key, data.answer)
+  }
+}
+
+async function body(req: IncomingMessage) {
+  if (!req.headers['content-type']?.startsWith('application/json')) throw new HubError('INVALID_REQUEST')
+  let bytes = 0
+  const chunks: Buffer[] = []
+  for await (const chunk of req) {
+    if ((bytes += chunk.length) > 1 << 20) throw new HubError('INVALID_REQUEST', 413)
+    chunks.push(chunk)
+  }
+  try { return input.parse(JSON.parse(Buffer.concat(chunks).toString())) }
+  catch { throw new HubError('INVALID_REQUEST') }
+}
+
+export function createHubBridge(auth: { hasPassword(): boolean; isRequestAuthorized(req: IncomingMessage): boolean }, store?: HubStore) {
+  let manager: HostManager | undefined
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    if (!auth.hasPassword()) throw new HubError('PASSWORD_REQUIRED', 403)
+    const authorized = () => auth.isRequestAuthorized(req)
+    if (!authorized()) throw new HubError('LOGIN_REQUIRED', 401)
+    if (req.headers['sec-fetch-site'] === 'cross-site'
+      || (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)) throw new HubError('PERMISSION_DENIED', 403)
+    const url = new URL(req.url!, 'http://localhost')
+    manager ??= new HostManager(store ?? new HubStore())
+    if (req.method === 'GET' && url.pathname === '/hub-api/events') {
+      const query = Object.fromEntries(url.searchParams)
+      const scope = scopeSchema.extend({ threadId }).parse(query)
+      return streamThread(manager, scope, scope.threadId, res, authorized)
+    }
+    if (req.method !== 'POST' || url.pathname !== '/hub-api/call') throw new HubError('INVALID_REQUEST')
+    const result = await dispatch(manager, await body(req))
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+    res.end(JSON.stringify(result))
+  }
+  return {
+    dispose: () => manager?.close(),
+    middleware(req: IncomingMessage, res: ServerResponse, next: () => void) {
+      if (!req.url?.startsWith('/hub-api/')) return next()
+      void handle(req, res).catch(err => {
+        if (res.headersSent || res.destroyed) return res.end()
+        const error = err instanceof HubError ? err : new HubError('HUB_UNAVAILABLE', 502)
+        res.writeHead(error.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ error: error.code }))
+      })
+    },
+  }
+}
