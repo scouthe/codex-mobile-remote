@@ -107,6 +107,7 @@
           </button>
 
           <WindowsTree v-for="node in visibleWindows" :key="node.host.hostId" :node="node"
+            @mirror="openWindowsMirror(node)"
             :unknown="catalog.unknown.value.find(a => a.hostId === node.host.hostId && a.operation === 'create')"
             @acknowledge="acknowledgeCreation(node, $event)" @browse="browseWindows(node)" @create="createWindows(node, $event)"
             :active-id="node.host.hostId === route.params.hostId ? windowsThreadId : ''"
@@ -1167,6 +1168,7 @@
       </section>
     </template>
   </DesktopLayout>
+  <WindowsMirror v-if="mirrorHost" :host="mirrorHost" @close="mirrorTarget = null" />
   <WindowsFolderPicker v-if="folderNode" :node="folderNode" @close="folderTarget = null" @create="createWindows(folderNode, $event)" />
   <PersistentBoard
     v-if="showPersistentBoard"
@@ -1385,6 +1387,7 @@ import ContentHeader from './components/content/ContentHeader.vue'
 import { useWindowsCatalog, type WindowsNode } from './components/hosts/catalog'
 import { directoryKey, localDrivePath } from './shared/windows'
 const WindowsFolderPicker = defineAsyncComponent(() => import('./components/hosts/WindowsFolderPicker.vue'))
+const WindowsMirror = defineAsyncComponent(() => import('./components/hosts/WindowsMirror.vue'))
 import { roleName } from './components/hosts/client'
 import { threadKey } from './shared/hubKeys'
 const HostThread = defineAsyncComponent(() => import('./components/hosts/HostThread.vue'))
@@ -1742,6 +1745,13 @@ function openRemote(hostId: string, threadId: string) {
   if (isMobile.value) setSidebarCollapsed(true)
 }
 const folderTarget = ref<{ hostId: string; epoch: string | null } | null>(null)
+const mirrorTarget = ref<{ hostId: string; epoch: string | null } | null>(null)
+const mirrorHost = computed(() => windowsHosts.value.find(n => n.host.hostId === mirrorTarget.value?.hostId
+  && n.host.instanceEpoch === mirrorTarget.value?.epoch && n.host.state === 'online' && n.host.role === 'full')?.host)
+function openWindowsMirror(node: WindowsNode) {
+  mirrorTarget.value = { hostId: node.host.hostId, epoch: node.host.instanceEpoch }
+  if (isMobile.value) setSidebarCollapsed(true)
+}
 const folderNode = computed(() => windowsHosts.value.find(n => n.host.hostId === folderTarget.value?.hostId
   && n.host.instanceEpoch === folderTarget.value?.epoch && n.host.state === 'online'))
 function browseWindows(node: WindowsNode) {
@@ -1764,8 +1774,9 @@ async function createWindows(node: WindowsNode, cwd: string) {
   node.folds.openByPath.set(directoryKey(path), true)
   openRemote(node.host.hostId, id)
 }
-watch(() => route.fullPath, () => { folderTarget.value = null })
-onDeactivated(() => { folderTarget.value = null })
+function closeWindowsDialogs() { folderTarget.value = mirrorTarget.value = null }
+watch(() => route.fullPath, closeWindowsDialogs)
+onDeactivated(closeWindowsDialogs)
 const { isMobile } = useMobile()
 const androidBridge = useAndroidBridge()
 const isAndroidApp = computed(() => androidBridge.nativeAvailable.value)

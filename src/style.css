@@ -2500,6 +2500,28 @@
 .windows-group:has(.windows-add) summary { padding-right:42px; }
 .windows-group .windows-add { position:absolute; top:0; right:0; font-size:18px; line-height:1; width:36px; justify-content:center; }
 .windows-actions { display:flex; flex-wrap:wrap; font-size:13px; margin-left:6px; }
+.windows-actions button { min-height:40px; }
+.win-mirror-dialog { background:transparent; border:none; margin:auto; padding:0; max-width:100vw; max-height:100dvh; border-radius:16px; overflow:hidden; }
+.win-mirror-dialog::backdrop { background:#08090cb8; }
+.win-mirror { display:flex; flex-direction:column; width:min(1120px,96vw); height:min(850px,90dvh); background:white; color:#27272a; font-size:14px; }
+.expanded .win-mirror,.win-mirror:fullscreen { width:100vw; height:100dvh; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.win-mirror-dialog.expanded { border-radius:0; }
+.win-mirror header,.win-mirror footer,.win-mirror form { display:flex; align-items:center; flex:none; padding:6px 8px; gap:4px; }
+.win-mirror header>div { min-width:0; flex:1; padding-left:5px; }
+.win-mirror strong,.win-mirror small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.win-mirror small { font-size:12px; opacity:.75; }
+.win-mirror button { cursor:pointer; min-width:40px; min-height:40px; padding:0 9px; font-weight:500; border-radius:10px; white-space:nowrap; }
+.win-mirror button:hover { background:#76768021; }
+.win-mirror button[aria-pressed=true] { background:#2563eb; color:white; }
+.win-mirror button:disabled { opacity:.45; cursor:default; }
+.win-mirror input { min-width:0; flex:1; background:#77778016; border:1px solid #8884; color:inherit; border-radius:9px; font-size:16px; padding:8px; }
+.win-mirror footer { justify-content:center; }
+.win-mirror footer button:nth-child(4) { margin-left:10px; }
+.win-stage { position:relative; overflow:hidden; min-height:0; flex:1; touch-action:none; user-select:none; background:#101114; outline:none; }
+.win-stage canvas { position:absolute; top:50%; left:50%; max-width:none; max-height:none; pointer-events:none; }
+.win-status { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); text-align:center; width:min(90%,420px); color:#eee; background:#18181be8; border-radius:10px; padding:16px; }
+.win-status button { display:block; margin:12px auto 0; background:#fff2; }
+:root.dark .win-mirror { color:#f4f4f5; background:#1f1f23; }
 .windows-speed[aria-pressed=true] { color:#bb7000; }
 :root.dark .windows-speed[aria-pressed=true] { color:#ffc052; }
 .windows-folder { width:min(480px,94vw); max-height:85dvh; margin:auto; border:1px solid var(--hub-line); border-radius:18px; color:#27272a; background:white; padding:18px; }

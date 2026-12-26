@@ -171,7 +171,9 @@ export default defineConfig({
           dsh.middleware(req, res, next);
         });
         server.httpServer?.on("upgrade", (req, socket, head) => {
-          if (!new URL(req.url || "/", "http://localhost").pathname.startsWith("/dsh/")) return;
+          const path = new URL(req.url || "/", "http://localhost").pathname;
+          if (path === "/hub-api/mirror") return hub.upgrade(req, socket, head);
+          if (!path.startsWith("/dsh/")) return;
           if (!dshAuth.isRequestAuthorized(req)) {
             socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
             return;
@@ -179,6 +181,7 @@ export default defineConfig({
           void dsh.upgrade(req, socket, head);
         });
         server.httpServer?.once("close", () => dsh.dispose());
+        server.httpServer?.once("close", () => hub.dispose());
         const phoneAgent = createPhoneAgentMiddleware();
         server.middlewares.use(phoneAgent);
         server.httpServer?.once("close", () => phoneAgent.dispose());

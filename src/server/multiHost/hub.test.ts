@@ -8,7 +8,8 @@ import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { WebSocketServer } from 'ws'
+import { WebSocket, WebSocketServer } from 'ws'
+import { OrdinaryDevices } from './ordinary.js'
 import { interrupt, message, projects, requestKey, snapshot, threadKey } from '../../shared/hub.js'
 import { call, HubError, openStream, parsePairLink } from './transport.js'
 import { HostManager, verifyReceipt } from './manager.js'
@@ -204,6 +205,89 @@ it('reconnects a saved device and delivers only validated responses through the 
     remote.close()
     server.closeAllConnections()
     server.close()
+  }
+})
+
+it('gates the ordinary mirror by origin, login, epoch, full role and explicit input mode', async () => {
+  const { pem, cert, fingerprint } = testCertificate()
+  let role = 'full', authorized = true
+  const remote = createServer({ cert, key: pem }, (req, res) => {
+    if (req.url !== '/api/me' || req.headers.authorization !== 'Bearer test') return res.writeHead(401).end()
+    res.end(JSON.stringify({ ok: true, data: { kind: 'device', id: deviceId, role, name: 'Test', host: 'Win', connection: 'lan' } }))
+  })
+  const upstream = new WebSocketServer({ server: remote })
+  const received: string[] = []
+  upstream.on('connection', (ws, req) => {
+    expect(req.url).toBe('/api/mirror')
+    expect(req.headers.authorization).toBe('Bearer test')
+    ws.on('message', data => {
+      const msg = JSON.parse(data.toString())
+      received.push(msg.type)
+      if (msg.type === 'start') ws.send(Buffer.from([255,216,255,217]))
+      if (msg.type === 'text') ws.send('{"type":"visibility","visible":true}')
+    })
+    ws.send('{"type":"ready"}')
+  })
+  remote.listen(0,'127.0.0.1')
+  await once(remote, 'listening')
+  const a = remote.address()
+  if (!a || typeof a === 'string') throw Error()
+  const devices = new OrdinaryDevices(storage(), undefined, false)
+  devices.store.replace(deviceId, { hostId: deviceId, deviceId, name: 'Win', origin: 'https://127.0.0.1:' + a.port,
+    token: 'test', fingerprint })
+  const hub = createHubBridge({ hasPassword: () => true, isRequestAuthorized: () => authorized }, storage(), { devices })
+  const server = createHttpServer((req,res) => hub.middleware(req,res,()=>res.writeHead(404).end()))
+  server.on('upgrade', hub.upgrade)
+  server.listen(0,'127.0.0.1')
+  await once(server, 'listening')
+  const local = server.address()
+  if (!local || typeof local === 'string') throw Error()
+  const origin = 'http://127.0.0.1:' + local.port
+  const connect = async () => {
+    const host = await (await fetch(origin + '/hub-api/call', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'connect', hostId: 'win-' + deviceId }),
+    })).json()
+    return origin.replace('http:', 'ws:') + '/hub-api/mirror?' + new URLSearchParams({
+      hostId: host.hostId, deviceId, instanceEpoch: host.instanceEpoch,
+    })
+  }
+  try {
+    const url = await connect()
+    const deny = async (url: string, source = origin) => {
+      const [error] = await once(new WebSocket(url, { origin: source }), 'error')
+      expect(error.message).toContain('403')
+    }
+    await deny(url, 'https://example.org')
+    authorized = false
+    await deny(url)
+    authorized = true
+    const view = new WebSocket(url, { origin })
+    await once(view, 'message')
+    view.send('{"type":"text","text":"blocked"}')
+    expect((await once(view, 'close'))[0]).toBe(4002)
+    expect(received).toEqual([])
+    const ws = new WebSocket(url, { origin })
+    await once(ws, 'message')
+    ws.send('{"type":"start","width":800,"height":400,"acks":true,"lowPower":false}')
+    expect((await once(ws, 'message'))[1]).toBe(true)
+    ws.send('{"type":"frameAck"}')
+    ws.send('{"type":"control","enabled":true}')
+    expect(JSON.parse(String((await once(ws,'message'))[0]))).toEqual({ type:'control', enabled:true })
+    ws.send('{"type":"text","text":"中文测试"}')
+    await once(ws,'message')
+    expect(received).toEqual(['start','frameAck','text'])
+    role = 'message'
+    const closed = once(ws, 'close')
+    const downgraded = await connect()
+    expect((await closed)[0]).toBe(4003)
+    await deny(url)
+    await deny(downgraded)
+  } finally {
+    hub.dispose()
+    for (const socket of upstream.clients) socket.terminate()
+    upstream.close(); remote.close()
+    server.closeAllConnections(); server.close()
   }
 })
 

@@ -67,3 +67,11 @@ Use a simulated ordinary 2.9.19 peer, a paired device, and two local drive direc
 1. With view access, check that no create controls are present. With message access, click ＋ beside a directory. Expect one empty thread in that Windows path, no Ubuntu thread, no settings writes, and immediate navigation to the returned ID.
 2. With full access, open 选择文件夹新建, browse from home, go up a level and enter another drive path. Confirm the displayed directory. The thread should appear immediately and default to standard. Toggle Fast manually; only that thread may change.
 3. Simulate a lost create receipt, check that no retry occurs, and acknowledge only after checking Windows. Simulate a successful create with failed settings: keep the thread and show an unconfirmed speed. Discard mock state after testing.
+
+### Windows Codex window mirror
+
+Use a simulated full device with a JPEG fixture, phone light and tablet dark. No real keyboard or mouse input.
+
+1. Open 桌面镜像. Verify one WSS subscription only after opening, JPEG render and frameAck. Tap and zoom: no remote input. No entry for message/view.
+2. Enable control. Check remote coordinates before and after rotating and zooming, wheel, text and separate Enter. Exit full screen, disable control, close and verify disconnect. Reopen: view only.
+3. Check cross-origin, old epoch, logout, role downgrade and backgrounding. Expect rejection or close; no replay or disk capture. Stop the fixture and discard its test profile.

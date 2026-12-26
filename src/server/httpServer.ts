@@ -278,6 +278,10 @@ export function createServer(options: ServerOptions = {}): ServerInstance {
 
       server.on('upgrade', (req: IncomingMessage, socket, head) => {
         const url = new URL(req.url ?? '', 'http://localhost')
+        if (url.pathname === '/hub-api/mirror') {
+          hub.upgrade(req, socket, head)
+          return
+        }
         if (url.pathname.startsWith('/dsh/')) {
           if (!authSession.isRequestAuthorized(req)) {
             socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')

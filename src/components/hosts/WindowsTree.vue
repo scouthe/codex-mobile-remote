@@ -12,6 +12,11 @@
     </div>
     <template v-if="!folds.collapsed">
       <div v-if="online && node.host.role !== 'view'" class="windows-actions">
+        <button v-if="node.host.role === 'full'" :disabled="node.busy" type="button" @click="$emit('mirror')">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-5 0h10"/>
+          </svg>桌面镜像
+        </button>
         <button type="button" :disabled="locked" @click="$emit('browse')">
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
             <path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v10H3Z M12 10v6m-3-3h6"/>
@@ -53,7 +58,7 @@ import { createWindowsFolds, directoryGroups, type WindowsNode } from './catalog
 import { roleName, type UnknownAction } from './client'
 import { localDrivePath } from '../../shared/windows'
 const props = defineProps<{ node: WindowsNode; search: string; activeId: string; unknown?: UnknownAction }>()
-defineEmits<{ select: [id:string]; more: []; connect: []; browse: []; create: [path:string]; acknowledge: [id:string] }>()
+defineEmits<{ select: [id:string]; more: []; connect: []; browse: []; create: [path:string]; acknowledge: [id:string]; mirror: [] }>()
 const locked = computed(() => props.node.busy || props.node.creating || !!props.unknown)
 const online = computed(() => props.node.host.state === 'online')
 const groups = computed(() => directoryGroups(props.node.threads, props.search))

@@ -1,4 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Duplex } from 'node:stream'
+import { createMirrorGateway } from './mirror.js'
 import { z } from 'zod'
 import { interrupt, message, threadId, uuid } from '../../shared/hub.js'
 import { HubStore } from './store.js'
@@ -87,6 +89,7 @@ export function createHubBridge(
   let ordinary = options.devices
   let manager: HostManager | undefined
   let windows: HostManager | undefined
+  const mirrors = createMirrorGateway()
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!auth.hasPassword()) throw new HubError('PASSWORD_REQUIRED', 403)
     const authorized = () => auth.isRequestAuthorized(req)
@@ -124,7 +127,20 @@ export function createHubBridge(
     res.end(JSON.stringify(result))
   }
   return {
-    dispose: () => { manager?.close(); windows?.close() },
+    dispose: () => { mirrors.close(); manager?.close(); windows?.close() },
+    upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+      const authorized = () => auth.hasPassword() && auth.isRequestAuthorized(req)
+      const url = new URL(req.url!, 'http://localhost')
+      const scope = scopeSchema.strict().safeParse(Object.fromEntries(url.searchParams))
+      const origin = req.headers.origin
+      if (url.pathname !== '/hub-api/mirror' || !windows || options.ordinaryOnly || !scope.success
+        || !origin || !['http://' + req.headers.host, 'https://' + req.headers.host].includes(origin)
+        || req.headers['sec-fetch-site'] === 'cross-site') {
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+        return
+      }
+      mirrors.upgrade(req, socket, head, windows, scope.data, authorized)
+    },
     middleware(req: IncomingMessage, res: ServerResponse, next: () => void) {
       if (!req.url?.startsWith('/hub-api/')) return next()
       void handle(req, res).catch(err => {
