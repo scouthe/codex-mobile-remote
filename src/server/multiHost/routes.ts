@@ -20,6 +20,9 @@ const input = z.discriminatedUnion('op', [
   z.object({ op: z.literal('acknowledge'), hostId, id: uuid }),
   scopeSchema.extend({ op: z.literal('projects') }),
   scopeSchema.extend({ op: z.literal('create'), projectId: z.string().min(1) }),
+  scopeSchema.extend({ op: z.literal('folders'), path: z.string().min(1).max(32767) }).strict(),
+  scopeSchema.extend({ op: z.literal('createWindows'), cwd: z.string().min(1).max(32767), clientRequestId: uuid }).strict(),
+  scopeSchema.extend({ op: z.literal('windowsSpeed'), threadId, speed: z.enum(['standard', 'fast']) }).strict(),
   scopeSchema.extend({ op: z.literal('listThreads'), cursor }),
   scopeSchema.extend({ op: z.literal('changes'), since: cursor }),
   scopeSchema.extend({ op: z.literal('view'), threadId }),
@@ -40,6 +43,9 @@ async function dispatch(manager: HostManager, data: z.infer<typeof input>, res: 
     case 'acknowledge': manager.store.acknowledge(data.hostId, data.id); return {}
     case 'projects': return manager.projects(data)
     case 'create': return manager.create(data, data.projectId)
+    case 'folders': return manager.folders(data, data.path)
+    case 'createWindows': return manager.createWindows(data, data.cwd, data.clientRequestId)
+    case 'windowsSpeed': return { speed: await manager.windowsSpeed(data, data.threadId, data.speed) }
     case 'listThreads': return manager.listThreads(data, data.cursor)
     case 'changes': {
       const poll = new AbortController()

@@ -1,8 +1,9 @@
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { Host, Page } from '../../shared/hub'
+import { directoryKey, type CreatedWindowsThread } from '../../shared/windows'
 import { clearAndroidConversationCache } from '../../cache/androidConversationCache'
-import { describe, hub, HubFailure, scopeOf, type Registry } from './client'
+import { describe, hub, HubFailure, requestId, scopeOf, type Registry } from './client'
 import { workspaceTitleOf } from './workspacePath'
 
 // The mobile drawer unmounts on close. Keep manual choices with each host instead.
@@ -13,6 +14,9 @@ export function createWindowsFolds() {
 export type WindowsNode = {
   host: Host
   folds: ReturnType<typeof createWindowsFolds>
+  creating?: boolean
+  createError?: string
+  created?: CreatedWindowsThread & { cwd: string; waiting: boolean }
   threads: Page['threads']
   busy: boolean
   loading: boolean
@@ -26,7 +30,7 @@ export function directoryGroups(threads: Page['threads'], search: string) {
   for (const item of threads) {
     const path = item.cwd || ''
     if (term && ![item.title, item.preview, path].some(v => v?.toLowerCase().includes(term))) continue
-    const key = path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+    const key = directoryKey(path)
     let group = paths.get(key)
     if (!group) {
       group = { key, path, title: workspaceTitleOf(path) || path || '其他对话', rows: [] }
@@ -69,6 +73,7 @@ export function useWindowsCatalog() {
     node.host = { ...node.host, state: 'offline', instanceEpoch: null }
     if (blocked.has(code)) {
       node.threads = []
+      node.created = undefined
       node.host.state = code === 'DEVICE_REVOKED' ? 'revoked' : 'untrusted'
       void clearAndroidConversationCache([hostId, deviceId])
       return
@@ -91,10 +96,35 @@ export function useWindowsCatalog() {
       const retainTail = !more && node.cursor !== '' && old.length > page.threads.length
       const rows = more ? [...old, ...page.threads] : retainTail
         ? [...page.threads, ...old.filter(t => !page.threads.some(h => h.id === t.id))] : page.threads
+      const recent = node.created
+      if (recent?.waiting) {
+        if (rows.some(r => r.id === recent.threadId)) recent.waiting = false
+        else rows.unshift({ id: recent.threadId, cwd: recent.cwd, title: '远程会话' })
+      }
       node.threads = [...new Map(rows.map(r => [r.id,r])).values()]
       if (!retainTail) node.cursor = page.nextCursor !== cursor ? page.nextCursor || '' : ''
     } catch (e) { if (!signal.aborted) lost(node, e) }
     finally { if (!signal.aborted) node.loading = false }
+  }
+
+  async function create(node: WindowsNode, cwd: string) {
+    const { host } = node
+    if (node.creating || host.role === 'view' || host.state !== 'online') return
+    node.creating = true
+    node.createError = ''
+    try {
+      const row = await hub<CreatedWindowsThread>('createWindows', { ...scopeOf(host), cwd, clientRequestId: requestId() })
+      if (!hosts.value.includes(node) || node.host.instanceEpoch !== host.instanceEpoch) return
+      node.created = { ...row, cwd, waiting: true }
+      if (!node.threads.some(t => t.id === row.threadId)) {
+        node.threads.unshift({ id: row.threadId, cwd, title: '远程会话' })
+      }
+      void load(node)
+      return row.threadId
+    } catch (err) {
+      node.createError = describe(err)
+      if (err instanceof HubFailure && err.message === 'RESULT_UNKNOWN') void refresh()
+    } finally { node.creating = false }
   }
 
   async function connect(node: WindowsNode) {
@@ -166,5 +196,5 @@ export function useWindowsCatalog() {
   onActivated(start)
   onDeactivated(close)
   onUnmounted(close)
-  return { hosts, selected, remote, filter, catalogError, unknown, connect, lost, load, refresh, acknowledge }
+  return { hosts, selected, remote, filter, catalogError, unknown, connect, lost, load, refresh, acknowledge, create }
 }

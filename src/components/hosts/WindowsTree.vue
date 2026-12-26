@@ -11,9 +11,22 @@
       </button>
     </div>
     <template v-if="!folds.collapsed">
+      <div v-if="online && node.host.role !== 'view'" class="windows-actions">
+        <button type="button" :disabled="locked" @click="$emit('browse')">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v10H3Z M12 10v6m-3-3h6"/>
+          </svg>{{ node.creating ? '创建中…' : '选择文件夹新建' }}
+        </button>
+      </div>
+      <div v-if="unknown" class="windows-empty" role="alert">
+        新建结果未知，请先在 Windows 核对。
+        <button @click="$emit('acknowledge', unknown.id)">已核对</button>
+      </div>
+      <div v-else-if="node.createError" class="windows-empty" role="alert">{{ node.createError }}</div>
       <div v-if="node.error" class="windows-empty">{{ node.error }}</div>
       <div v-else-if="!groups.length" class="windows-empty">{{ node.loading || node.busy ? '加载会话…' : search ? '没有匹配的对话' : '暂无对话' }}</div>
-      <details v-for="(group,index) in groups" :key="group.key" :open="isOpen(group, index)">
+      <div v-for="(group,index) in groups" :key="group.key" class="windows-group">
+      <details :open="isOpen(group, index)">
         <summary :title="group.path" @click.prevent="folds.openByPath.set(group.key, !isOpen(group, index))">
           <span>{{ group.title }}</span><small>{{ group.rows.length }}</small>
         </summary>
@@ -23,6 +36,10 @@
           <span>{{ item.title || item.preview || '未命名对话' }}</span>
         </button>
       </details>
+      <button v-if="online && node.host.role !== 'view' && localDrivePath(group.path)" class="windows-add" type="button"
+        :disabled="locked" :title="'在 ' + group.path + ' 新建对话'" :aria-label="'在 ' + group.title + ' 新建对话'"
+        @click="$emit('create', group.path)">＋</button>
+      </div>
       <button v-if="node.cursor && online" class="windows-more" :disabled="node.loading" @click="$emit('more')">
         {{ node.loading ? '正在加载…' : '加载更多 Windows 对话' }}
       </button>
@@ -33,9 +50,11 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
 import { createWindowsFolds, directoryGroups, type WindowsNode } from './catalog'
-import { roleName } from './client'
-const props = defineProps<{ node: WindowsNode; search: string; activeId: string }>()
-defineEmits<{ select: [id:string]; more: []; connect: [] }>()
+import { roleName, type UnknownAction } from './client'
+import { localDrivePath } from '../../shared/windows'
+const props = defineProps<{ node: WindowsNode; search: string; activeId: string; unknown?: UnknownAction }>()
+defineEmits<{ select: [id:string]; more: []; connect: []; browse: []; create: [path:string]; acknowledge: [id:string] }>()
+const locked = computed(() => props.node.busy || props.node.creating || !!props.unknown)
 const online = computed(() => props.node.host.state === 'online')
 const groups = computed(() => directoryGroups(props.node.threads, props.search))
 // Search results expand temporarily without overwriting the normal tree.

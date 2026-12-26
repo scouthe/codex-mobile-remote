@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { ordinaryIdentity } from './ordinary.js'
+import { localDrivePath, type CreatedWindowsThread, type WindowsFolders, type WindowsSpeed } from '../../shared/windows.js'
 import {
   capabilities, identity, paired, projects, page, snapshot, earlier, queued,
   threadId, requestKey, type Host, type Action, type Pending,
@@ -11,6 +12,14 @@ import { HubStore, type RecordHost, type Tracked } from './store.js'
 export type Connection = { host: Host; record: RecordHost; stop: AbortController }
 export type Scope = { hostId: string; deviceId: string; instanceEpoch: string }
 export const remotePath = (id: string) => '/api/threads/' + threadId.parse(id)
+
+const localPath = z.string().transform(localDrivePath).pipe(z.string().min(1))
+const folders = z.object({
+  path: localPath,
+  parent: localPath.nullable(),
+  entries: z.array(z.object({ path: localPath, name: z.string().min(1), git: z.boolean() })),
+  truncated: z.boolean(),
+})
 
 function publicHost(record: RecordHost, ordinary = false): Host {
   const { hostId, deviceId, name, origin } = record
@@ -227,6 +236,37 @@ export class HostManager {
     return data.data.projects
   }
 
+  private async ordinaryAccess(scope: Scope, role: 'message' | 'full') {
+    if (!this.ordinary) throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+    this.current(scope, role)
+    await this.connect(scope.hostId)
+    return this.current(scope, role)
+  }
+
+  async folders(scope: Scope, path: string): Promise<WindowsFolders> {
+    const cwd = path === '~' ? path : localDrivePath(path)
+    if (!cwd) throw new HubError('INVALID_DIRECTORY')
+    this.current(scope, 'message')
+    if (!this.ordinary) throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+    const result = folders.safeParse(await this.dispatch(scope, '/api/fs/dirs?path=' + encodeURIComponent(cwd)))
+    if (!result.success || (cwd !== '~' && result.data.path.toLowerCase() !== cwd.toLowerCase())) {
+      throw new HubError('INVALID_DIRECTORY')
+    }
+    return result.data
+  }
+
+  async windowsSpeed(scope: Scope, id: string, speed: WindowsSpeed) {
+    await this.ordinaryAccess(scope, 'full')
+    const serviceTier = speed === 'fast' ? 'fast' : null
+    const result = await this.dispatch(scope, remotePath(id) + '/settings', { serviceTier })
+    const response = z.object({ threadId, controls: z.object({ serviceTier: z.string().nullable() }) }).safeParse(result)
+    const actual = response.data?.controls.serviceTier
+    if (response.data?.threadId !== id || (speed === 'standard' ? actual !== null : actual !== 'fast' && actual !== 'priority')) {
+      throw new HubError('RESULT_UNKNOWN', 502)
+    }
+    return speed
+  }
+
   async listThreads(scope: Scope, cursor: string) {
     return page.parse(await this.dispatch(scope, '/api/threads' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '')))
   }
@@ -259,6 +299,37 @@ export class HostManager {
     const result = z.object({ threadId }).safeParse(await this.dispatch(scope, '/api/threads', { cwd: project.cwd }))
     if (!result.success) throw new HubError('RESULT_UNKNOWN', 502)
     return result.data
+  }
+
+  async createWindows(scope: Scope, path: string, requestId: string): Promise<CreatedWindowsThread> {
+    const cwd = localDrivePath(path)
+    if (!cwd) throw new HubError('INVALID_DIRECTORY')
+    const { host } = await this.ordinaryAccess(scope, 'message')
+    const key = 'create:' + host.hostId
+    if (this.writing.has(key)) throw new HubError('REQUEST_IN_PROGRESS', 409)
+    if (this.store.actions.some(a => a.hostId === host.hostId && a.operation === 'create' && a.status === 'unknown')) {
+      throw new HubError('RESULT_UNKNOWN', 409)
+    }
+    const track: Tracked = { hostId: host.hostId, deviceId: host.deviceId, threadId: '',
+      id: requestId, operation: 'create', status: 'pending', at: Date.now() }
+    this.store.begin(track)
+    this.writing.add(key)
+    try {
+      // Codex++ does not deduplicate POSTs. Never retry a lost or malformed receipt.
+      let id: string
+      try {
+        const result = await this.dispatch(scope, '/api/threads', { cwd })
+        id = z.object({ threadId }).parse(result).threadId
+      } catch (err) {
+        const rejected = err instanceof HubError && ['PERMISSION_DENIED', 'DEVICE_REVOKED', 'CERTIFICATE_MISMATCH', 'UNTRUSTED_ENDPOINT'].includes(err.code)
+        this.store.finish(track, rejected ? 'rejected' : 'unknown')
+        throw rejected ? err : new HubError('RESULT_UNKNOWN', 502)
+      }
+      this.store.finish(track, 'confirmed')
+      // Creation and speed are distinct writes. A settings failure must not lose the new ID.
+      const speed = host.role === 'full' ? await this.windowsSpeed(scope, id, 'standard').catch(() => null) : null
+      return { threadId: id, speed }
+    } finally { this.writing.delete(key) }
   }
 
   async write(scope: Scope, id: string, action: Action) {

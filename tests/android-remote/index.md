@@ -59,3 +59,11 @@ Use a simulated Windows host with conversations in two directories. Check 375×8
 1. Open a conversation in the first directory. Collapse that directory, expand the second, then collapse the whole Windows host. Tap the chat outside the drawer (on desktop, hide the sidebar). Reopen it: the host stays collapsed. Expand it: only the second directory is open. These actions must not reconnect or reload the thread list.
 2. Search for the first conversation. It should appear temporarily. Clear the search: only the second directory should be open again.
 3. Select a conversation in the second directory. Reopen the sidebar, collapse that directory too, and hide/reopen the sidebar. Both directories must stay closed, including the active one. Reload the page to reset the in-memory choices; discard the simulated session.
+
+### Windows new conversations
+
+Use a simulated ordinary 2.9.19 peer, a paired device, and two local drive directories. Check mobile light and tablet dark.
+
+1. With view access, check that no create controls are present. With message access, click ＋ beside a directory. Expect one empty thread in that Windows path, no Ubuntu thread, no settings writes, and immediate navigation to the returned ID.
+2. With full access, open 选择文件夹新建, browse from home, go up a level and enter another drive path. Confirm the displayed directory. The thread should appear immediately and default to standard. Toggle Fast manually; only that thread may change.
+3. Simulate a lost create receipt, check that no retry occurs, and acknowledge only after checking Windows. Simulate a successful create with failed settings: keep the thread and show an unconfirmed speed. Discard mock state after testing.

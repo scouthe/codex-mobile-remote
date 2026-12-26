@@ -4,7 +4,7 @@ export type UnknownAction = { id: string; hostId: string; deviceId: string; thre
 export type Registry = { hosts: Host[]; unknown: UnknownAction[] }
 
 export async function hub<T>(op: string, data: object = {}, signal?: AbortSignal): Promise<T> {
-  const write = ['pair','create','interrupt','message','reply'].includes(op)
+  const write = ['pair','create','createWindows','windowsSpeed','interrupt','message','reply'].includes(op)
   try {
     const res = await fetch('/hub-api/call', {
       method: 'POST', signal, cache: 'no-store', headers: { 'Content-Type': 'application/json' },
@@ -19,6 +19,13 @@ export async function hub<T>(op: string, data: object = {}, signal?: AbortSignal
   }
 }
 
+export function requestId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  return Array.from(bytes, (v,i) => ([4,6,8,10].includes(i) ? '-' : '') + v.toString(16).padStart(2,'0')).join('')
+}
+
 export function scopeOf(host: Host) {
   return { hostId: host.hostId, deviceId: host.deviceId, instanceEpoch: host.instanceEpoch! }
 }
@@ -28,6 +35,8 @@ export const stateLabels = {
 }
 
 const errors: Record<string, string> = {
+  INVALID_DIRECTORY: '请选择 Windows 本地磁盘上的有效文件夹。',
+  REQUEST_IN_PROGRESS: '正在创建对话，请稍候。',
   IDENTITY_MISMATCH: 'Windows 设备身份或网络通道改变，请重新核验。',
   READ_REJECTED: 'Windows 无法读取该会话或队列，请刷新后再试。',
   PASSWORD_REQUIRED: '请先为 5900 设置 Web 密码，再使用远程电脑。',

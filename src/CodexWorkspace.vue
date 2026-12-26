@@ -107,6 +107,8 @@
           </button>
 
           <WindowsTree v-for="node in visibleWindows" :key="node.host.hostId" :node="node"
+            :unknown="catalog.unknown.value.find(a => a.hostId === node.host.hostId && a.operation === 'create')"
+            @acknowledge="acknowledgeCreation(node, $event)" @browse="browseWindows(node)" @create="createWindows(node, $event)"
             :active-id="node.host.hostId === route.params.hostId ? windowsThreadId : ''"
             :search="sidebarSearchQuery" @connect="catalog.connect(node)" @more="catalog.load(node, true)"
             @select="openRemote(node.host.hostId, $event)" />
@@ -585,6 +587,7 @@
             <button @click="catalog.acknowledge(a.hostId, a.id)">已核对</button>
           </div>
           <HostThread :key="windowsSessionKey" :host="winNode.host" :id="windowsThreadId"
+            :created="winNode.created?.threadId === windowsThreadId ? winNode.created : undefined"
             @refresh="catalog.load(winNode)" @uncertain="catalog.refresh"
             @disconnected="catalog.lost(winNode, $event)" />
         </template>
@@ -1164,6 +1167,7 @@
       </section>
     </template>
   </DesktopLayout>
+  <WindowsFolderPicker v-if="folderNode" :node="folderNode" @close="folderTarget = null" @create="createWindows(folderNode, $event)" />
   <PersistentBoard
     v-if="showPersistentBoard"
     :tasks="persistentTasks"
@@ -1378,7 +1382,9 @@ import { useRoute, useRouter } from 'vue-router'
 import DesktopLayout from './components/layout/DesktopLayout.vue'
 import SidebarThreadTree from './components/sidebar/SidebarThreadTree.vue'
 import ContentHeader from './components/content/ContentHeader.vue'
-import { useWindowsCatalog } from './components/hosts/catalog'
+import { useWindowsCatalog, type WindowsNode } from './components/hosts/catalog'
+import { directoryKey, localDrivePath } from './shared/windows'
+const WindowsFolderPicker = defineAsyncComponent(() => import('./components/hosts/WindowsFolderPicker.vue'))
 import { roleName } from './components/hosts/client'
 import { threadKey } from './shared/hubKeys'
 const HostThread = defineAsyncComponent(() => import('./components/hosts/HostThread.vue'))
@@ -1735,6 +1741,31 @@ function openRemote(hostId: string, threadId: string) {
   void router.push({ name: 'hosts', params: { hostId, threadId } })
   if (isMobile.value) setSidebarCollapsed(true)
 }
+const folderTarget = ref<{ hostId: string; epoch: string | null } | null>(null)
+const folderNode = computed(() => windowsHosts.value.find(n => n.host.hostId === folderTarget.value?.hostId
+  && n.host.instanceEpoch === folderTarget.value?.epoch && n.host.state === 'online'))
+function browseWindows(node: WindowsNode) {
+  node.createError = ''
+  folderTarget.value = { hostId: node.host.hostId, epoch: node.host.instanceEpoch }
+}
+async function acknowledgeCreation(node: WindowsNode, id: string) {
+  await catalog.acknowledge(node.host.hostId, id)
+  node.createError = ''
+  void catalog.load(node)
+}
+async function createWindows(node: WindowsNode, cwd: string) {
+  const from = route.fullPath
+  const path = localDrivePath(cwd)
+  const id = await catalog.create(node, path)
+  if (catalog.unknown.value.some(a => a.hostId === node.host.hostId && a.operation === 'create')) folderTarget.value = null
+  if (!id || from !== route.fullPath) return
+  folderTarget.value = null
+  clearSidebarSearch()
+  node.folds.openByPath.set(directoryKey(path), true)
+  openRemote(node.host.hostId, id)
+}
+watch(() => route.fullPath, () => { folderTarget.value = null })
+onDeactivated(() => { folderTarget.value = null })
 const { isMobile } = useMobile()
 const androidBridge = useAndroidBridge()
 const isAndroidApp = computed(() => androidBridge.nativeAvailable.value)

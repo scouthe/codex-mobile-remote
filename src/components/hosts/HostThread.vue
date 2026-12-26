@@ -21,11 +21,17 @@
       <p v-else>这台电脑有待处理的请求，请在 Windows Desktop 上确认。</p>
     </div>
     <div v-if="host.role !== 'view'" class="agent-composer">
+      <small v-if="created && speed === null">{{ host.role === 'full' ? '已创建，标准速度未确认。请先核对 Windows 设置。' : '速度沿用 Windows 设置，完全控制可更改。' }}</small>
       <textarea v-model="draft" :disabled="!connected || busy" :placeholder="'向 ' + host.name + ' 发送消息…'"
         aria-label="远程消息" @keydown.ctrl.enter.prevent="send(defaultIntent)" />
       <small v-if="host.protocol === 'ordinary' && running">普通版引导和停止作用于 Windows 收到请求时的当前任务。</small>
       <div class="agent-composer-controls">
         <small>{{ host.name }}</small>
+        <button v-if="host.protocol === 'ordinary' && host.role === 'full'" class="hub-link windows-speed"
+          :disabled="busy || !connected || running" @click="changeSpeed" :aria-pressed="speed === 'fast'"
+          :title="speed === 'standard' ? '开启 Fast，可能增加费用' : '切换到标准速度'">
+          {{ speed === 'fast' ? '⚡ Fast' : speed === 'standard' ? '标准速度' : '设为标准' }}
+        </button>
         <button v-if="target && host.features?.interrupt" class="hub-link" :disabled="busy || !connected || stopping === target" @click="stop">
           {{ stopping === target ? '正在停止…' : '停止' }}
         </button>
@@ -48,16 +54,30 @@ import ThreadQuestionCard from '../content/ThreadQuestionCard.vue'
 import type { Host, Earlier, ThreadView, RemoteQueue } from '../../shared/hub'
 import { requestKey, threadKey } from '../../shared/hubKeys'
 import type { UiMessage, UiServerRequestReply } from '../../types/codex'
-import { describe, hub, HubFailure, scopeOf } from './client'
+import { describe, hub, HubFailure, requestId, scopeOf } from './client'
 import { isAndroidConversationCacheEnabled, readAndroidConversationCache, writeAndroidConversationCache } from '../../cache/androidConversationCache'
 
-const props = defineProps<{ host: Host; id: string }>()
+import type { CreatedWindowsThread, WindowsSpeed } from '../../shared/windows'
+const props = defineProps<{ host: Host; id: string; created?: CreatedWindowsThread }>()
 const emit = defineEmits<{ refresh: []; disconnected: [error: unknown]; uncertain: [] }>()
 const scope = { ...scopeOf(props.host), threadId: props.id }
 const abort = new AbortController()
 const view = shallowRef<ThreadView>()
 const draft = ref(''), busy = ref(false), error = ref(''), stopping = ref('')
 const connected = ref(false), loading = ref(false)
+const speed = ref<WindowsSpeed | null>(props.created?.speed ?? null)
+async function changeSpeed() {
+  if (busy.value || !connected.value || running.value || props.host.role !== 'full') return
+  busy.value = true
+  error.value = ''
+  try {
+    const result = await hub<{ speed: WindowsSpeed }>('windowsSpeed', { ...scope, speed: speed.value === 'standard' ? 'fast' : 'standard' })
+    speed.value = result.speed
+  } catch (err) {
+    speed.value = null
+    error.value = describe(err)
+  } finally { busy.value = false }
+}
 const queue = ref<RemoteQueue>([])
 const history = shallowRef<Earlier>()
 const cacheId = threadKey(props.host, props.id)
@@ -145,12 +165,6 @@ function allows(choice: string) {
   const options = pending.value?.params.availableDecisions
   return !Array.isArray(options) || options.includes(choice)
 }
-function requestId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 15) | 64
-  bytes[8] = (bytes[8] & 63) | 128
-  return Array.from(bytes, (v,i) => ([4,6,8,10].includes(i) ? '-' : '') + v.toString(16).padStart(2,'0')).join('')
-}
 
 async function act(op: string, fields: object) {
   if (!connected.value || busy.value) return false
@@ -204,6 +218,8 @@ function apply(next: ThreadView) {
   const initial = !view.value
   const old = target.value
   view.value = next
+  const tier = next.controls?.serviceTier
+  if (tier !== undefined) speed.value = tier === 'fast' || tier === 'priority' ? 'fast' : tier === null || tier === 'standard' ? 'standard' : null
   cached.value = []
   scheduleSave()
   connected.value = true

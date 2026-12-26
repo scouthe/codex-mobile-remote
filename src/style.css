@@ -2496,6 +2496,27 @@
 .windows-tree .windows-status,.windows-tree small,.windows-empty,.windows-tree .windows-more { font-size:12px; color:#71717a; }
 .windows-tree .windows-more,.windows-empty { padding:8px 12px; }
 .windows-tree details { margin-left:12px; }
+.windows-group { position:relative; }
+.windows-group:has(.windows-add) summary { padding-right:42px; }
+.windows-group .windows-add { position:absolute; top:0; right:0; font-size:18px; line-height:1; width:36px; justify-content:center; }
+.windows-actions { display:flex; flex-wrap:wrap; font-size:13px; margin-left:6px; }
+.windows-speed[aria-pressed=true] { color:#bb7000; }
+:root.dark .windows-speed[aria-pressed=true] { color:#ffc052; }
+.windows-folder { width:min(480px,94vw); max-height:85dvh; margin:auto; border:1px solid var(--hub-line); border-radius:18px; color:#27272a; background:white; padding:18px; }
+.windows-folder[open] { display:flex; flex-direction:column; gap:12px; }
+.windows-folder::backdrop { background:#0007; }
+.windows-folder header,.windows-folder footer,.windows-folder form,.win-drives { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+.windows-folder h2 { font-size:16px; font-weight:600; overflow-wrap:anywhere; }
+.windows-folder small { overflow-wrap:anywhere; }
+.windows-folder button { flex:none; min-height:40px; cursor:pointer; }
+.windows-folder button:disabled { opacity:.45; cursor:default; }
+.windows-folder input { flex:1; min-width:0; padding:10px; background:var(--hub-soft); color:inherit; border-radius:8px; }
+.win-drives { justify-content:start; overflow:auto; }
+.win-folders { overflow:auto; min-height:64px; height:36dvh; border-block:1px solid var(--hub-line); }
+.win-folders .hub-link { display:flex; width:100%; align-items:center; gap:8px; text-align:left; }
+.win-folders span { flex:1; overflow-wrap:anywhere; }
+.windows-folder p { font-size:14px; padding:12px; }
+:root.dark .windows-folder { background:#18181b; color:#e4e4e7; }
 .windows-tree summary { padding:7px; cursor:pointer; border-radius:8px; font-size:13px; }
 .windows-tree summary span { display:inline-block; max-width:80%; vertical-align:middle; }
 .windows-tree summary small { float:right; margin-top:1px; }

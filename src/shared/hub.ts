@@ -56,6 +56,7 @@ export const pending = z.object({
   id: z.union([z.number().int(), name]), method: name, params: z.record(z.string(), z.unknown()),
 })
 export const meta = z.object({
+  controls: z.object({ serviceTier: z.string().nullish() }).nullish(),
   live: z.boolean().optional(), desktopManaged: z.boolean().optional(), headless: z.boolean().optional(),
   viewerRole: role.optional(),
   threadId, title: z.string().nullish(), runtime: z.string().nullish(), requests: z.array(pending).optional(),

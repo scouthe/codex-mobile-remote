@@ -1,0 +1,22 @@
+// The ordinary Windows adapter accepts local drive paths only, never UNC/device paths.
+export function localDrivePath(value: string) {
+  const path = value.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, '').replace(/\//g, '\\')
+  if (path.length > 32767 || !/^[A-Za-z]:\\/.test(path) || /[\x00-\x1f:*?"<>|]/.test(path.slice(2))) return ''
+  const parts = path.slice(3).split('\\').filter(Boolean)
+  if (parts.some(part => /[. ]$/.test(part))) return ''
+  return path.slice(0, 3) + parts.join('\\')
+}
+
+export function directoryKey(path: string) {
+  return (localDrivePath(path) || path).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+export type WindowsFolders = {
+  path: string
+  parent: string | null
+  entries: Array<{ path: string; name: string; git: boolean }>
+  truncated: boolean
+}
+
+export type WindowsSpeed = 'standard' | 'fast'
+export type CreatedWindowsThread = { threadId: string; speed: WindowsSpeed | null }
