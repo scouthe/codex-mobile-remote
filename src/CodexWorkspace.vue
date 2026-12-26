@@ -8,11 +8,23 @@
           @scroll="onSidebarScroll"
         >
           <WorkspaceToolPicker v-if="!isSidebarCollapsed" current-tool="codex" />
+          <ComposerDropdown v-if="windowsHosts.length && !isSidebarCollapsed" v-model="hostFilter"
+            class="computer-filter" :options="hostOptions" open-direction="down" />
+          <button v-if="!isSidebarCollapsed" class="sidebar-skills-link" type="button"
+            @click="router.push({ name: 'hosts' }); isMobile && setSidebarCollapsed(true)">
+            <span class="sidebar-skills-link-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7">
+                <rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v3m-5 0h10"/>
+              </svg>
+            </span>
+            <span class="sidebar-skills-link-copy"><span class="sidebar-skills-link-title">我的电脑</span>
+              <span class="sidebar-skills-link-subtitle">本机与远程 Windows</span></span>
+          </button>
           <SidebarThreadControls
             v-if="!isSidebarCollapsed"
             class="sidebar-thread-controls-host"
             :is-sidebar-collapsed="isSidebarCollapsed"
-            :show-new-thread-button="true"
+            :show-new-thread-button="!isWindowsThread && showLocal"
             @toggle-sidebar="setSidebarCollapsed(!isSidebarCollapsed)"
             @start-new-thread="onStartNewThreadFromToolbar"
           >
@@ -94,11 +106,22 @@
             </span>
           </button>
 
+          <WindowsTree v-for="node in visibleWindows" :key="node.host.hostId" :node="node"
+            @mirror="openWindowsMirror(node)"
+            :unknown="catalog.pendingCreation(node)"
+            @acknowledge="acknowledgeCreation(node, $event)" @browse="browseWindows(node)" @create="createWindows(node, $event)"
+            :active-id="node.host.hostId === route.params.hostId ? windowsThreadId : ''"
+            :search="sidebarSearchQuery" @connect="catalog.connect(node)" @more="catalog.load(node, true)"
+            @select="openRemote(node.host.hostId, $event)" />
+          <button v-if="windowsHosts.length && showLocal" class="windows-local"
+            :aria-expanded="!localFolded" @click="localFolded = !localFolded">
+            {{ localFolded ? '›' : '⌄' }}　Ubuntu · 本机
+          </button>
           <SidebarThreadTree ref="sidebarThreadTreeRef" :groups="projectGroups" :project-display-name-by-id="projectDisplayNameById"
             :project-git-repo-by-name="projectGitRepoByName"
             :project-cwd-by-name="projectCwdByName"
-            v-if="!isSidebarCollapsed"
-            :selected-thread-id="selectedThreadId" :is-loading="isLoadingThreads"
+            v-if="!isSidebarCollapsed && showLocal && (!windowsHosts.length || !localFolded || !!sidebarSearchQuery)"
+            :selected-thread-id="isWindowsThread ? '' : selectedThreadId" :is-loading="isLoadingThreads"
             :is-thread-list-fully-loaded="isThreadListFullyLoaded"
             :search-query="sidebarSearchQuery"
             :search-matched-thread-ids="serverMatchedThreadIds"
@@ -546,7 +569,35 @@
     </template>
 
     <template #content>
-      <section
+      <section v-if="isWindowsThread" class="agent-workspace hub-main" :style="contentStyle">
+        <ContentHeader :title="winNode?.host.name || 'Windows'">
+          <template #leading>
+            <SidebarThreadControls :is-sidebar-collapsed="isSidebarCollapsed" :show-new-thread-button="false"
+              @toggle-sidebar="setSidebarCollapsed(!isSidebarCollapsed)" />
+          </template>
+          <template #actions>
+            <button v-if="winNode" class="hub-link" :disabled="winNode.busy" @click="catalog.connect(winNode)">
+              {{ roleName(winNode.host.role) }} ↻
+            </button>
+            <button class="hub-link" @click="router.push('/')">本机</button>
+          </template>
+        </ContentHeader>
+        <template v-if="winNode && winNode.host.state === 'online' && !winNode.busy && windowsThreadId">
+          <div v-for="a in pendingWindowsActions" :key="a.id" class="agent-notice">
+            {{ a.operation }} 结果未知，请先在 Windows 核实。
+            <button @click="catalog.acknowledge(a.hostId, a.id)">已核对</button>
+          </div>
+          <HostThread :key="windowsSessionKey" :host="winNode.host" :id="windowsThreadId"
+            :created="winNode.created?.threadId === windowsThreadId ? winNode.created : undefined"
+            @refresh="catalog.load(winNode)" @uncertain="catalog.refresh"
+            @disconnected="catalog.lost(winNode, $event)" />
+        </template>
+        <div v-else class="agent-start">
+          <p>{{ winNode?.error || catalogError || (winNode?.busy ? '连接 Windows…' : '请在侧栏选择这台电脑的对话') }}</p>
+          <button class="agent-create" @click="setSidebarCollapsed(false)">查看电脑与会话</button>
+        </div>
+      </section>
+      <section v-else
         class="content-root"
         :class="{
           'is-virtual-keyboard-open': isTerminalKeyboardLayoutActive,
@@ -1117,6 +1168,8 @@
       </section>
     </template>
   </DesktopLayout>
+  <WindowsMirror v-if="mirrorHost" :host="mirrorHost" @close="mirrorTarget = null" />
+  <WindowsFolderPicker v-if="folderNode" :node="folderNode" @close="folderTarget = null" @create="createWindows(folderNode, $event)" />
   <PersistentBoard
     v-if="showPersistentBoard"
     :tasks="persistentTasks"
@@ -1331,6 +1384,14 @@ import { useRoute, useRouter } from 'vue-router'
 import DesktopLayout from './components/layout/DesktopLayout.vue'
 import SidebarThreadTree from './components/sidebar/SidebarThreadTree.vue'
 import ContentHeader from './components/content/ContentHeader.vue'
+import { useWindowsCatalog, type WindowsNode } from './components/hosts/catalog'
+import { directoryKey, localDrivePath } from './shared/windows'
+const WindowsFolderPicker = defineAsyncComponent(() => import('./components/hosts/WindowsFolderPicker.vue'))
+const WindowsMirror = defineAsyncComponent(() => import('./components/hosts/WindowsMirror.vue'))
+import { roleName } from './components/hosts/client'
+import { threadKey } from './shared/hubKeys'
+const HostThread = defineAsyncComponent(() => import('./components/hosts/HostThread.vue'))
+const WindowsTree = defineAsyncComponent(() => import('./components/hosts/WindowsTree.vue'))
 import ThreadComposer from './components/content/ThreadComposer.vue'
 import ThreadPendingRequestPanel from './components/content/ThreadPendingRequestPanel.vue'
 import { isBlockingRequest } from './userQuestions'
@@ -1669,6 +1730,54 @@ const {
 
 const route = useRoute()
 const router = useRouter()
+const catalog = useWindowsCatalog()
+const { hosts: windowsHosts, selected: winNode, remote: isWindowsThread, filter: hostFilter, catalogError } = catalog
+const hostOptions = computed(() => [{ value: 'all', label: '全部电脑' }, { value: 'local', label: 'Ubuntu · 本机' },
+  ...windowsHosts.value.map(({ host }) => ({ value: host.hostId, label: host.name }))])
+const visibleWindows = computed(() => windowsHosts.value.filter(n => hostFilter.value === 'all' || hostFilter.value === n.host.hostId))
+const showLocal = computed(() => hostFilter.value === 'all' || hostFilter.value === 'local' || !windowsHosts.value.length)
+const localFolded = ref(false)
+const windowsThreadId = computed(() => isWindowsThread.value ? String(route.params.threadId || '') : '')
+const windowsSessionKey = computed(() => winNode.value && threadKey(winNode.value.host, windowsThreadId.value) + winNode.value.host.instanceEpoch)
+const pendingWindowsActions = computed(() => catalog.unknown.value.filter(a => a.operation !== 'create' && a.hostId === winNode.value?.host.hostId && a.threadId === windowsThreadId.value))
+function openRemote(hostId: string, threadId: string) {
+  void router.push({ name: 'hosts', params: { hostId, threadId } })
+  if (isMobile.value) setSidebarCollapsed(true)
+}
+const folderTarget = ref<{ hostId: string; epoch: string | null } | null>(null)
+const mirrorTarget = ref<{ hostId: string; epoch: string | null } | null>(null)
+const mirrorHost = computed(() => windowsHosts.value.find(n => n.host.hostId === mirrorTarget.value?.hostId
+  && n.host.instanceEpoch === mirrorTarget.value?.epoch && n.host.state === 'online' && n.host.role === 'full')?.host)
+function openWindowsMirror(node: WindowsNode) {
+  mirrorTarget.value = { hostId: node.host.hostId, epoch: node.host.instanceEpoch }
+  if (isMobile.value) setSidebarCollapsed(true)
+}
+const folderNode = computed(() => windowsHosts.value.find(n => n.host.hostId === folderTarget.value?.hostId
+  && n.host.instanceEpoch === folderTarget.value?.epoch && n.host.state === 'online'))
+function browseWindows(node: WindowsNode) {
+  node.createError = ''
+  folderTarget.value = { hostId: node.host.hostId, epoch: node.host.instanceEpoch }
+}
+async function acknowledgeCreation(node: WindowsNode, id: string) {
+  const pending = catalog.pendingCreation(node)
+  if (pending?.id !== id || !await catalog.confirmCreation(node, id)) return
+  if (pending.threadId) openRemote(node.host.hostId, pending.threadId)
+  void catalog.load(node)
+}
+async function createWindows(node: WindowsNode, cwd: string) {
+  const from = route.fullPath
+  const path = localDrivePath(cwd)
+  const id = await catalog.create(node, path)
+  if (catalog.pendingCreation(node)) folderTarget.value = null
+  if (!id || from !== route.fullPath) return
+  folderTarget.value = null
+  clearSidebarSearch()
+  node.folds.openByPath.set(directoryKey(path), true)
+  openRemote(node.host.hostId, id)
+}
+function closeWindowsDialogs() { folderTarget.value = mirrorTarget.value = null }
+watch(() => route.fullPath, closeWindowsDialogs)
+onDeactivated(closeWindowsDialogs)
 const { isMobile } = useMobile()
 const androidBridge = useAndroidBridge()
 const isAndroidApp = computed(() => androidBridge.nativeAvailable.value)
@@ -1959,6 +2068,7 @@ let externalAuthImportAttempted = false
 let existingFolderBrowseRequestId = 0
 
 const routeThreadId = computed(() => {
+  if (route.name !== 'thread') return ''
   const rawThreadId = route.params.threadId
   return typeof rawThreadId === 'string' ? rawThreadId : ''
 })
@@ -3581,15 +3691,20 @@ function resolvePreferredLocalCwd(projectName: string, fallbackCwd = ''): string
   return candidate || resolveWorkspaceRootCwd(projectName) || fallbackCwd.trim()
 }
 
+async function openNewThreadComposer(): Promise<void> {
+  // An explicit "new chat" also starts fresh when the previous draft was never sent.
+  void updateSelectedSpeedMode('standard', '__new-thread__')
+  if (isMobile.value) setSidebarCollapsed(true)
+  if (!isHomeRoute.value) await router.push({ name: 'home' })
+}
+
 function onStartNewThread(projectName: string): void {
   const projectGroup = projectGroups.value.find((group) => group.projectName === projectName)
   const projectCwd = resolvePreferredLocalCwd(projectName, projectGroup?.threads[0]?.cwd?.trim() ?? '')
   if (projectCwd) {
     newThreadCwd.value = projectCwd
   }
-  if (isMobile.value) setSidebarCollapsed(true)
-  if (isHomeRoute.value) return
-  void router.push({ name: 'home' })
+  void openNewThreadComposer()
 }
 
 function onBrowseThreadFiles(threadId: string): void {
@@ -3771,10 +3886,7 @@ async function onCreateProjectWorktree(projectName: string): Promise<void> {
     pinProjectToTop(getProjectOrderNameForPath(normalizedPath))
     await loadWorkspaceRootOptionsState()
     await refreshDefaultProjectName()
-    if (isMobile.value) setSidebarCollapsed(true)
-    if (!isHomeRoute.value) {
-      await router.push({ name: 'home' })
-    }
+    await openNewThreadComposer()
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to create worktree.'
     window.alert(message)
@@ -3795,17 +3907,13 @@ function onStartNewThreadFromToolbar(): void {
     newThreadCwd.value = resolvedCwd
   }
   newThreadRuntime.value = 'local'
-  if (isMobile.value) setSidebarCollapsed(true)
-  if (isHomeRoute.value) return
-  void router.push({ name: 'home' })
+  void openNewThreadComposer()
 }
 
 function onStartProjectlessNewChat(): void {
   newThreadCwd.value = ''
   newThreadRuntime.value = 'local'
-  if (isMobile.value) setSidebarCollapsed(true)
-  if (isHomeRoute.value) return
-  void router.push({ name: 'home' })
+  void openNewThreadComposer()
 }
 
 async function loadGitRepoStatus(cwdRaw: string): Promise<void> {
@@ -5613,7 +5721,7 @@ watch(
   async (threadId) => {
     if (!hasInitialized.value) return
     if (isRouteSyncInProgress.value) return
-    if (isHomeRoute.value || isSkillsRoute.value || isAutomationsRoute.value) return
+    if (route.name === 'hosts' || isHomeRoute.value || isSkillsRoute.value || isAutomationsRoute.value) return
 
     if (!threadId) {
       if (route.name !== 'home') {

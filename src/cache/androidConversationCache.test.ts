@@ -74,6 +74,20 @@ function installMemoryDatabase() {
 }
 
 describe('android conversation cache', () => {
+  it('drops only the selected Windows binding even with identical original thread IDs', async () => {
+    installAndroidWindow()
+    installMemoryDatabase()
+    const first = JSON.stringify(['win-a','device-a','same'])
+    const second = JSON.stringify(['win-b','device-b','same'])
+    for (const threadId of [first, second, 'same']) {
+      await writeAndroidConversationCache(threadId, { sessionRevision: '1', updatedAtIso: '', hasMoreOlder: false, messages: [message(1)] })
+    }
+    await clearAndroidConversationCache(['win-a','device-a'])
+    expect(await readAndroidConversationCache(first)).toBeNull()
+    expect((await readAndroidConversationCache(second))?.threadId).toBe(second)
+    expect((await readAndroidConversationCache('same'))?.threadId).toBe('same')
+  })
+
   it('invalidates older snapshots without reliable completeness metadata', () => {
     expect(isCurrentAndroidConversationCacheRecord({})).toBe(false)
     expect(isCurrentAndroidConversationCacheRecord({ renderFormatVersion: 1 })).toBe(false)

@@ -196,6 +196,7 @@ describe('startThread desktop-compatible history', () => {
         model: 'gpt-5.6-sol',
         historyMode: 'paginated',
         threadSource: 'user',
+        serviceTier: null,
       },
     }])
   })

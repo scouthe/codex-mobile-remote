@@ -2705,6 +2705,35 @@ describe('provider model selection', () => {
     state.stopPolling()
   })
 
+  it('defaults new chats to standard even with global Fast and consumes a draft opt-in only once', async () => {
+    installTestWindow()
+    const model = 'gpt-6.3-astra'
+    gatewayMocks.getThreadGroupsPage.mockResolvedValue({ groups: [], nextCursor: null })
+    gatewayMocks.getAvailableModelIds.mockResolvedValue([model])
+    gatewayMocks.getModelCapabilities.mockResolvedValue([{ id: model, efforts: ['high', 'ultra'], fastTier: 'priority' }])
+    gatewayMocks.getCurrentModelConfig.mockResolvedValue({
+      model, providerId: 'openai', reasoningEffort: 'high', speedMode: 'fast',
+    })
+    gatewayMocks.startThread.mockImplementation(async (_cwd, _model, tier) => ({
+      threadId: tier ? 'fast-chat' : 'standard-chat', model,
+    }))
+    gatewayMocks.startThreadTurn.mockResolvedValue('turn-1')
+    gatewayMocks.generateThreadTitle.mockResolvedValue('')
+    const state = useDesktopState()
+    await state.refreshAll({ includeSelectedThreadMessages: false, awaitAncillaryRefreshes: true })
+    expect(state.readSettings('__new-thread__').serviceTier).toBeNull()
+    state.setSelectedReasoningEffort('ultra', '')
+    await state.updateSelectedSpeedMode('fast', '')
+    expect(await state.sendMessageToNewThread('first', '/tmp')).toBe('fast-chat')
+    expect(state.readSettings('fast-chat').serviceTier).toBe('priority')
+    expect(state.readSettings('')).toEqual({ model, effort: 'ultra', serviceTier: null })
+    expect(await state.sendMessageToNewThread('second', '/tmp')).toBe('standard-chat')
+    expect(state.readSettings('standard-chat').serviceTier).toBeNull()
+    expect(gatewayMocks.startThread.mock.calls.map(call => call[2])).toEqual(['priority', null])
+    expect(gatewayMocks.startThreadTurn.mock.calls.map(call => call[8])).toEqual(['priority', null])
+    expect(gatewayMocks.updateThreadModelSettings).not.toHaveBeenCalled()
+  })
+
   it('keeps the confirmed speed on failure, scopes pending writes, and never overwrites newer Desktop changes', async () => {
     installTestWindow()
     const model = 'gpt-6.3-astra'
@@ -3045,7 +3074,7 @@ describe('provider model selection', () => {
       expect(gatewayMocks.renameThread).toHaveBeenCalledWith('codex-thread', 'Paper summary')
     })
 
-    expect(gatewayMocks.startThread).toHaveBeenCalledWith('/tmp/project', 'gpt-6.3-astra')
+    expect(gatewayMocks.startThread).toHaveBeenCalledWith('/tmp/project', 'gpt-6.3-astra', null)
     expect(gatewayMocks.startThreadTurn).toHaveBeenCalledWith(
       'codex-thread',
       'hi',
@@ -3055,7 +3084,7 @@ describe('provider model selection', () => {
       undefined,
       [],
       'default',
-      undefined,
+      null,
     )
     expect(state.readModelIdForThread('codex-thread')).toBe('gpt-6.3-astra')
     expect(state.messages.value.some((message) => (

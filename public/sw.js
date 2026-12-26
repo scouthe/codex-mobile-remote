@@ -31,7 +31,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
   // The embedded DSH document belongs to its own application. In particular,
   // its navigation response must never replace the cached Codex home at '/'.
-  if (url.pathname === '/dsh') return
+  if (url.pathname === '/dsh' || url.pathname.startsWith('/hub-api/')) return
   if (BYPASS_PREFIXES.some((prefix) => url.pathname.startsWith(prefix))) return
 
   if (request.mode === 'navigate') {

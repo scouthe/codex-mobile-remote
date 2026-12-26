@@ -2382,10 +2382,12 @@ export function useDesktopState() {
     const requested = preferences?.effort || defaultEffort.value
     const effort = compatibleEffort(requested === 'persistent' && !capabilities?.efforts.includes('persistent')
       ? previousEffort.get(context) ?? 'medium' : requested, capabilities)
-    // Omission inherits the server's tier. Only explicit changes clear it.
-    const tier = preferences?.serviceTier !== undefined
-      ? preferences.serviceTier
-      : defaultSpeed.value === 'fast' ? capabilities?.fastTier : undefined
+    // A missing tier inherits the server's default. New drafts explicitly opt out of Fast.
+    let tier = preferences?.serviceTier
+    if (tier === undefined) {
+      if (isNewThreadContextId(toThreadContextId(threadId))) tier = null
+      else if (defaultSpeed.value === 'fast') tier = capabilities?.fastTier
+    }
     const isFast = tier === 'fast' || tier === 'priority'
     const serviceTier = isFast && capabilities ? capabilities.fastTier ?? null : tier
     return { model, effort, ...(serviceTier !== undefined ? { serviceTier } : {}) }
@@ -6667,6 +6669,7 @@ export function useDesktopState() {
   ): Promise<string> {
     const nextText = text.trim()
     const targetCwd = cwd.trim()
+    const draft = threadPreferences.value[modelContext(NEW_THREAD_COLLABORATION_MODE_CONTEXT)]
     const settings = readSettings(NEW_THREAD_COLLABORATION_MODE_CONTEXT)
     const selectedModel = settings.model
     if (!selectedModel && modelIdsByProvider.value[readProviderIdForThread('')]) {
@@ -6681,12 +6684,14 @@ export function useDesktopState() {
     let threadId = ''
 
     try {
-      const startedThread = await startThread(targetCwd || undefined, selectedModel || undefined)
+      const startedThread = await startThread(targetCwd || undefined, selectedModel || undefined, settings.serviceTier)
       threadId = startedThread.threadId
       if (!threadId) return ''
       setThreadModelProviderId(threadId, startedThread.modelProvider || activeProviderId.value)
       setThreadModelId(threadId, selectedModel || startedThread.model)
       threadPreferences.value[threadId] = { effort: settings.effort, serviceTier: settings.serviceTier }
+      // Consume only this draft's opt-in, not a newer choice made during thread/start.
+      if (draft) draft.serviceTier = null
       setSelectedCollaborationModeForThread(threadId, selectedMode)
 
       insertOptimisticThread(threadId, targetCwd, nextText || '[Image]')

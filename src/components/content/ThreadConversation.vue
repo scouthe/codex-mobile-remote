@@ -1430,6 +1430,7 @@ const props = defineProps<{
   retryNow?: (threadId: string) => Promise<void> | void
   forkStatusByTurnId?: Record<string, ThreadForkStatus>
   codexActions?: boolean
+  remoteHost?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -1904,6 +1905,7 @@ function parseMarkdownLinkToken(value: string): { label: string; target: string 
 }
 
 function toLocalThreadUrl(value: string): string | null {
+  if (props.remoteHost) return null
   const match = value.trim().match(/^codex:\/\/threads\/([A-Za-z0-9-]+)$/u)
   if (!match) return null
   if (typeof window === 'undefined') return `/#/thread/${match[1]}`
@@ -3071,6 +3073,7 @@ function getInlineSegments(text: string): InlineSegment[] {
 }
 
 function toRenderableImageUrl(value: string): string {
+  if (props.remoteHost) return ''
   const normalized = value.trim()
   if (!normalized) return ''
   if (
@@ -3097,6 +3100,7 @@ function toRenderableImageUrl(value: string): string {
 }
 
 function toBrowseUrl(pathValue: string): string {
+  if (props.remoteHost) return '#'
   const normalized = pathValue.trim()
   if (!normalized) return '#'
   const looksLikeAbsolutePath = (candidate: string): boolean => (

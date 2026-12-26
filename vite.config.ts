@@ -5,6 +5,7 @@ import { createPhoneAgentMiddleware } from "./src/server/phoneAgentMiddleware";
 import { createAgentBridge } from "./src/server/agents/agentRoutes";
 import { createDshBridge } from "./src/server/dshBridge";
 import { createAuthSession } from "./src/server/authMiddleware";
+import { createHubBridge } from "./src/server/multiHost/routes";
 import { resolveWebPassword } from "./src/server/passwordSetupStore";
 import { createDirectoryListingHtml, createTextEditorHtml, decodeBrowsePath, getLocalDirectoryListing, isTextEditableFile, normalizeLocalPath } from "./src/server/localBrowseUi";
 import tailwindcss from "@tailwindcss/vite";
@@ -156,6 +157,8 @@ export default defineConfig({
           lanOnly: webPassword.source === "skipped",
         });
         const agents = createAgentBridge({ isAuthorized: dshAuth.isRequestAuthorized });
+        const hub = createHubBridge(dshAuth);
+        server.middlewares.use(hub.middleware);
         server.middlewares.use(agents.middleware);
         const dsh = createDshBridge();
         server.middlewares.use((req, res, next) => {
@@ -168,7 +171,9 @@ export default defineConfig({
           dsh.middleware(req, res, next);
         });
         server.httpServer?.on("upgrade", (req, socket, head) => {
-          if (!new URL(req.url || "/", "http://localhost").pathname.startsWith("/dsh/")) return;
+          const path = new URL(req.url || "/", "http://localhost").pathname;
+          if (path === "/hub-api/mirror") return hub.upgrade(req, socket, head);
+          if (!path.startsWith("/dsh/")) return;
           if (!dshAuth.isRequestAuthorized(req)) {
             socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
             return;
@@ -176,6 +181,7 @@ export default defineConfig({
           void dsh.upgrade(req, socket, head);
         });
         server.httpServer?.once("close", () => dsh.dispose());
+        server.httpServer?.once("close", () => hub.dispose());
         const phoneAgent = createPhoneAgentMiddleware();
         server.middlewares.use(phoneAgent);
         server.httpServer?.once("close", () => phoneAgent.dispose());
@@ -437,6 +443,7 @@ export default defineConfig({
         server.middlewares.use(bridge);
         server.httpServer?.once("close", () => {
           bridge.dispose();
+          hub.dispose();
           void agents.dispose();
           dsh.dispose();
         });
