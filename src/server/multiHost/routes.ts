@@ -37,7 +37,7 @@ const input = z.discriminatedUnion('op', [
 
 async function dispatch(manager: HostManager, data: z.infer<typeof input>, res: ServerResponse) {
   switch (data.op) {
-    case 'list': return { hosts: manager.list(), unknown: manager.store.actions.filter(a => a.status === 'unknown') }
+    case 'list': return { hosts: manager.list(), unknown: manager.store.outstanding }
     case 'pair': return manager.pair(data.link, data.name)
     case 'connect': return manager.connect(data.hostId)
     case 'rename': return manager.rename(data.hostId, data.name)
@@ -121,7 +121,7 @@ export function createHubBridge(
     const data = await body(req, input)
     const result = data.op === 'list' ? {
       hosts: [...windows.list(), ...manager.list()],
-      unknown: [...windows.store.actions, ...manager.store.actions].filter(a => a.status === 'unknown'),
+      unknown: [...windows.store.outstanding, ...manager.store.outstanding],
     } : await dispatch('hostId' in data && data.hostId.startsWith('win-') ? windows : manager, data, res)
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
     res.end(JSON.stringify(result))

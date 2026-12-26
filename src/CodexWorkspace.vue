@@ -108,7 +108,7 @@
 
           <WindowsTree v-for="node in visibleWindows" :key="node.host.hostId" :node="node"
             @mirror="openWindowsMirror(node)"
-            :unknown="catalog.unknown.value.find(a => a.hostId === node.host.hostId && a.operation === 'create')"
+            :unknown="catalog.pendingCreation(node)"
             @acknowledge="acknowledgeCreation(node, $event)" @browse="browseWindows(node)" @create="createWindows(node, $event)"
             :active-id="node.host.hostId === route.params.hostId ? windowsThreadId : ''"
             :search="sidebarSearchQuery" @connect="catalog.connect(node)" @more="catalog.load(node, true)"
@@ -1739,7 +1739,7 @@ const showLocal = computed(() => hostFilter.value === 'all' || hostFilter.value 
 const localFolded = ref(false)
 const windowsThreadId = computed(() => isWindowsThread.value ? String(route.params.threadId || '') : '')
 const windowsSessionKey = computed(() => winNode.value && threadKey(winNode.value.host, windowsThreadId.value) + winNode.value.host.instanceEpoch)
-const pendingWindowsActions = computed(() => catalog.unknown.value.filter(a => a.hostId === winNode.value?.host.hostId && a.threadId === windowsThreadId.value))
+const pendingWindowsActions = computed(() => catalog.unknown.value.filter(a => a.operation !== 'create' && a.hostId === winNode.value?.host.hostId && a.threadId === windowsThreadId.value))
 function openRemote(hostId: string, threadId: string) {
   void router.push({ name: 'hosts', params: { hostId, threadId } })
   if (isMobile.value) setSidebarCollapsed(true)
@@ -1759,15 +1759,16 @@ function browseWindows(node: WindowsNode) {
   folderTarget.value = { hostId: node.host.hostId, epoch: node.host.instanceEpoch }
 }
 async function acknowledgeCreation(node: WindowsNode, id: string) {
-  await catalog.acknowledge(node.host.hostId, id)
-  node.createError = ''
+  const pending = catalog.pendingCreation(node)
+  if (pending?.id !== id || !await catalog.confirmCreation(node, id)) return
+  if (pending.threadId) openRemote(node.host.hostId, pending.threadId)
   void catalog.load(node)
 }
 async function createWindows(node: WindowsNode, cwd: string) {
   const from = route.fullPath
   const path = localDrivePath(cwd)
   const id = await catalog.create(node, path)
-  if (catalog.unknown.value.some(a => a.hostId === node.host.hostId && a.operation === 'create')) folderTarget.value = null
+  if (catalog.pendingCreation(node)) folderTarget.value = null
   if (!id || from !== route.fullPath) return
   folderTarget.value = null
   clearSidebarSearch()

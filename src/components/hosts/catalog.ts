@@ -16,6 +16,7 @@ export type WindowsNode = {
   folds: ReturnType<typeof createWindowsFolds>
   creating?: boolean
   createError?: string
+  unconfirmed?: { id: string; threadId: string }
   created?: CreatedWindowsThread & { cwd: string; waiting: boolean }
   threads: Page['threads']
   busy: boolean
@@ -107,23 +108,50 @@ export function useWindowsCatalog() {
     finally { if (!signal.aborted) node.loading = false }
   }
 
+  function pendingCreation(node: WindowsNode) {
+    return unknown.value.find(a => a.operation === 'create' && a.hostId === node.host.hostId &&
+      a.deviceId === node.host.deviceId) ?? node.unconfirmed
+  }
+
+  async function confirmCreation(node: WindowsNode, id: string) {
+    const { hostId } = node.host
+    try {
+      await hub('acknowledge', { hostId, id })
+      unknown.value = unknown.value.filter(a => a.hostId !== hostId || a.id !== id)
+      node.unconfirmed = undefined
+      node.createError = ''
+      return true
+    } catch (err) {
+      node.createError = describe(err)
+      await refresh()
+      return false
+    }
+  }
+
   async function create(node: WindowsNode, cwd: string) {
     const { host } = node
-    if (node.creating || host.role === 'view' || host.state !== 'online') return
+    if (node.creating || pendingCreation(node) || host.role === 'view' || host.state !== 'online') return
+    const id = requestId()
     node.creating = true
     node.createError = ''
     try {
-      const row = await hub<CreatedWindowsThread>('createWindows', { ...scopeOf(host), cwd, clientRequestId: requestId() })
+      const row = await hub<CreatedWindowsThread>('createWindows', { ...scopeOf(host), cwd, clientRequestId: id })
       if (!hosts.value.includes(node) || node.host.instanceEpoch !== host.instanceEpoch) return
       node.created = { ...row, cwd, waiting: true }
       if (!node.threads.some(t => t.id === row.threadId)) {
         node.threads.unshift({ id: row.threadId, cwd, title: '远程会话' })
       }
       void load(node)
+      node.unconfirmed = { id, threadId: row.threadId }
+      await confirmCreation(node, id)
       return row.threadId
     } catch (err) {
       node.createError = describe(err)
-      if (err instanceof HubFailure && err.message === 'RESULT_UNKNOWN') void refresh()
+      if (err instanceof HubFailure && ['RESULT_UNKNOWN', 'DUPLICATE_ACTION', 'REQUEST_IN_PROGRESS'].includes(err.message)) {
+        // Lock before attempting the read: the phone may still be offline.
+        node.unconfirmed = { id, threadId: '' }
+        await refresh()
+      }
     } finally { node.creating = false }
   }
 
@@ -196,5 +224,6 @@ export function useWindowsCatalog() {
   onActivated(start)
   onDeactivated(close)
   onUnmounted(close)
-  return { hosts, selected, remote, filter, catalogError, unknown, connect, lost, load, refresh, acknowledge, create }
+  return { hosts, selected, remote, filter, catalogError, unknown, connect, lost, load, refresh, acknowledge, create,
+    pendingCreation, confirmCreation }
 }

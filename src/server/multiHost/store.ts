@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { HubError, type Endpoint } from './transport.js'
+import type { WindowsSpeed } from '../../shared/windows.js'
 
 export type RecordHost = Endpoint & { hostId: string; deviceId: string; name: string; token: string }
 export type Tracked = {
@@ -12,7 +13,9 @@ export type Tracked = {
   threadId: string
   operation: string
   at: number
-  status: 'pending' | 'confirmed' | 'rejected' | 'unknown'
+  status: 'pending' | 'confirmed' | 'rejected' | 'unknown' | 'checked'
+  awaitingReceipt?: boolean
+  initialSpeed?: WindowsSpeed | null
 }
 type Saved = { records: RecordHost[]; actions: Tracked[] }
 
@@ -62,20 +65,38 @@ export class HubStore {
   }
 
   begin(action: Tracked) {
-    const actions = this.actions.filter(a => a.at > Date.now() - 86_400_000 || a.status === 'unknown' || a.status === 'pending')
+    const actions = this.actions.filter(a => a.at > Date.now() - 86_400_000 || a.status === 'unknown' || a.status === 'pending'
+      || a.awaitingReceipt || a.initialSpeed !== undefined)
     if (actions.some(a => a.hostId === action.hostId && a.deviceId === action.deviceId && a.id === action.id)) {
       throw new HubError('DUPLICATE_ACTION', 409)
     }
     this.save({ records: this.records, actions: [...actions, action] })
   }
 
-  finish(action: Tracked, status: Tracked['status']) {
+  finish(action: Tracked, status: Tracked['status'], createdId?: string) {
     if (this.actions.includes(action)) {
-      this.save({ records: this.records, actions: this.actions.map(a => a === action ? { ...a, status } : a) })
+      const result = { ...action, status }
+      if (createdId) {
+        result.threadId = createdId
+        result.awaitingReceipt = true
+        result.initialSpeed = null
+      }
+      this.save({ records: this.records, actions: this.actions.map(a => a === action ? result : a) })
     }
   }
 
+  get outstanding() {
+    return this.actions.filter(a => a.status === 'unknown' || a.awaitingReceipt)
+  }
+
   acknowledge(hostId: string, id: string) {
-    this.save({ records: this.records, actions: this.actions.filter(a => a.hostId !== hostId || a.id !== id || a.status !== 'unknown') })
+    if (this.actions.some(a => a.hostId === hostId && a.id === id && a.status === 'pending')) {
+      throw new HubError('REQUEST_IN_PROGRESS', 409)
+    }
+    const action = this.outstanding.find(a => a.hostId === hostId && a.id === id)
+    if (!action) return
+    // Keep the deduplication key even after a manual check.
+    this.save({ records: this.records, actions: this.actions.map(a => a !== action ? a :
+      { ...a, awaitingReceipt: false, status: a.status === 'unknown' ? 'checked' : a.status }) })
   }
 }

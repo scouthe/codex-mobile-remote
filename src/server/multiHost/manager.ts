@@ -307,7 +307,7 @@ export class HostManager {
     const { host } = await this.ordinaryAccess(scope, 'message')
     const key = 'create:' + host.hostId
     if (this.writing.has(key)) throw new HubError('REQUEST_IN_PROGRESS', 409)
-    if (this.store.actions.some(a => a.hostId === host.hostId && a.operation === 'create' && a.status === 'unknown')) {
+    if (this.store.outstanding.some(a => a.hostId === host.hostId && a.operation === 'create')) {
       throw new HubError('RESULT_UNKNOWN', 409)
     }
     const track: Tracked = { hostId: host.hostId, deviceId: host.deviceId, threadId: '',
@@ -325,7 +325,7 @@ export class HostManager {
         this.store.finish(track, rejected ? 'rejected' : 'unknown')
         throw rejected ? err : new HubError('RESULT_UNKNOWN', 502)
       }
-      this.store.finish(track, 'confirmed')
+      this.store.finish(track, 'confirmed', id)
       // Creation and speed are distinct writes. A settings failure must not lose the new ID.
       const speed = host.role === 'full' ? await this.windowsSpeed(scope, id, 'standard').catch(() => null) : null
       return { threadId: id, speed }

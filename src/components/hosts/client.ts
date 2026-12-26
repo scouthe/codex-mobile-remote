@@ -1,6 +1,6 @@
 import type { Host } from '../../shared/hub'
 export class HubFailure extends Error {}
-export type UnknownAction = { id: string; hostId: string; deviceId: string; threadId: string; operation: string; at: number }
+export type UnknownAction = { id: string; hostId: string; deviceId: string; threadId: string; operation: string; at: number; awaitingReceipt?: boolean }
 export type Registry = { hosts: Host[]; unknown: UnknownAction[] }
 
 export async function hub<T>(op: string, data: object = {}, signal?: AbortSignal): Promise<T> {

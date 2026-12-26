@@ -24,8 +24,8 @@
         </button>
       </div>
       <div v-if="unknown" class="windows-empty" role="alert">
-        新建结果未知，请先在 Windows 核对。
-        <button @click="$emit('acknowledge', unknown.id)">已核对</button>
+        {{ unknown.threadId ? '上次新建已成功。' : '新建结果未知，请先在 Windows 核对。' }}
+        <button :disabled="node.creating" @click="$emit('acknowledge', unknown.id)">{{ unknown.threadId ? '打开已创建的对话' : '已核对' }}</button>
       </div>
       <div v-else-if="node.createError" class="windows-empty" role="alert">{{ node.createError }}</div>
       <div v-if="node.error" class="windows-empty">{{ node.error }}</div>
@@ -55,9 +55,9 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
 import { createWindowsFolds, directoryGroups, type WindowsNode } from './catalog'
-import { roleName, type UnknownAction } from './client'
+import { roleName } from './client'
 import { localDrivePath } from '../../shared/windows'
-const props = defineProps<{ node: WindowsNode; search: string; activeId: string; unknown?: UnknownAction }>()
+const props = defineProps<{ node: WindowsNode; search: string; activeId: string; unknown?: WindowsNode['unconfirmed'] }>()
 defineEmits<{ select: [id:string]; more: []; connect: []; browse: []; create: [path:string]; acknowledge: [id:string]; mirror: [] }>()
 const locked = computed(() => props.node.busy || props.node.creating || !!props.unknown)
 const online = computed(() => props.node.host.state === 'online')

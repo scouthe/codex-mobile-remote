@@ -67,6 +67,7 @@ Use a simulated ordinary 2.9.19 peer, a paired device, and two local drive direc
 1. With view access, check that no create controls are present. With message access, click ＋ beside a directory. Expect one empty thread in that Windows path, no Ubuntu thread, no settings writes, and immediate navigation to the returned ID.
 2. With full access, open 选择文件夹新建, browse from home, go up a level and enter another drive path. Confirm the displayed directory. The thread should appear immediately and default to standard. Toggle Fast manually; only that thread may change.
 3. Simulate a lost create receipt, check that no retry occurs, and acknowledge only after checking Windows. Simulate a successful create with failed settings: keep the thread and show an unconfirmed speed. Discard mock state after testing.
+4. Drop the downstream response *after* Windows confirmed creation. Both entry points must stay locked, even after reload. “打开已创建的对话” opens the original ID without another POST to Windows. Discard the simulated store.
 
 ### Windows Codex window mirror
 

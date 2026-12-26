@@ -44,22 +44,35 @@ it('creates on the paired device, separates speed from creation, and fences dupl
     role = 'message'
     const writer = await connect()
     await expect(m.folders(writer, cwd)).resolves.toMatchObject({ path: cwd })
-    await expect(m.createWindows(writer, cwd, randomUUID())).resolves.toEqual({ threadId, speed: null })
+    const first = randomUUID()
+    await expect(m.createWindows(writer, cwd, first)).resolves.toEqual({ threadId, speed: null })
+    // Windows replied but the downstream browser never received the response.
+    const restored = new HubStore(dir)
+    expect(restored.outstanding).toMatchObject([{ id: first, threadId, awaitingReceipt: true }])
+    await expect(m.createWindows(writer, cwd, randomUUID())).rejects.toThrow('RESULT_UNKNOWN')
+    store.acknowledge(writer.hostId, first)
+    expect(new HubStore(dir).outstanding).toEqual([])
+    await expect(m.createWindows(writer, cwd, first)).rejects.toThrow('DUPLICATE_ACTION')
     await expect(m.windowsSpeed(writer, threadId, 'fast')).rejects.toThrow('PERMISSION_DENIED')
     expect(sent).toEqual([['/api/threads', { cwd }]])
     role = 'full'
     const full = await connect()
-    await expect(m.createWindows(full, cwd, randomUUID())).resolves.toEqual({ threadId, speed: 'standard' })
+    const second = randomUUID()
+    await expect(m.createWindows(full, cwd, second)).resolves.toEqual({ threadId, speed: 'standard' })
+    store.acknowledge(full.hostId, second)
     await m.windowsSpeed(full, threadId, 'fast')
     expect(sent.slice(1)).toEqual([['/api/threads', { cwd }], ['/api/threads/'+threadId+'/settings', { serviceTier: null }],
       ['/api/threads/'+threadId+'/settings', { serviceTier: 'fast' }]])
     failSpeed = true
-    await expect(m.createWindows(full, cwd, randomUUID())).resolves.toEqual({ threadId, speed: null })
+    const third = randomUUID()
+    await expect(m.createWindows(full, cwd, third)).resolves.toEqual({ threadId, speed: null })
+    store.acknowledge(full.hostId, third)
     lost = true
     const id = randomUUID()
     await expect(m.createWindows(full, cwd, id)).rejects.toThrow('RESULT_UNKNOWN')
     await expect(m.createWindows(full, cwd, randomUUID())).rejects.toThrow('RESULT_UNKNOWN')
     store.acknowledge(full.hostId, id)
+    await expect(m.createWindows(full, cwd, id)).rejects.toThrow('DUPLICATE_ACTION')
     role = 'view'
     await expect(m.createWindows(full, cwd, randomUUID())).rejects.toThrow('DESKTOP_DISCONNECTED')
     expect(sent).toHaveLength(7)
