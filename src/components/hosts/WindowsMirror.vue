@@ -64,7 +64,7 @@ function insert() {
   text.value = ''
 }
 function key(key: string, code: string, keyCode: number, modifiers = 0) {
-  for (const event of ['rawKeyDown','keyUp']) input({ type: 'key', event, key, code, keyCode, modifiers })
+  for (const event of ['rawKeyDown','keyUp'] as const) input({ type: 'key', event, key, code, keyCode, modifiers })
 }
 function physicalKey(e: KeyboardEvent) {
   if (!control.value || e.isComposing || e.key === 'Escape' || e.key === 'Tab') return

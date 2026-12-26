@@ -74,7 +74,7 @@ export function useMirrorGestures(stage: Ref<HTMLElement | undefined>, mirror: R
     if (!fingers.delete(e.pointerId) || !tap || !mirror.control.value) return
     const p = point(e), coords = remote(p)
     if (coords && distance(p, tap) < 6) {
-      const click = { type: 'mouse', ...coords, button: 'left', clickCount: 1 }
+      const click = { type: 'mouse', ...coords, button: 'left', clickCount: 1 } as const
       mirror.input({ ...click, event: 'mousePressed', buttons: 1 })
       mirror.input({ ...click, event: 'mouseReleased', buttons: 0 })
     }

@@ -18,6 +18,9 @@ const commands = z.discriminatedUnion('type', [
     key: z.string().min(1).max(32), code: z.string().max(32), keyCode: z.number().int().min(0).max(255), modifiers: modifier }).strict(),
 ])
 
+export type MirrorCommand = z.infer<typeof commands>
+export type MirrorInput = Extract<MirrorCommand, { type: 'mouse' | 'wheel' | 'key' | 'text' }>
+
 export function mirrorCommand(raw: string, control: boolean) {
   let value: unknown
   try { value = JSON.parse(raw) } catch { return }

@@ -77,3 +77,4 @@ Use a simulated full device with a JPEG fixture, phone light and tablet dark. No
 1. Open 桌面镜像. Verify one WSS subscription only after opening, JPEG render and frameAck. Tap and zoom: no remote input. No entry for message/view.
 2. Enable control. Check remote coordinates before and after rotating and zooming, wheel, text and separate Enter. Exit full screen, disable control, close and verify disconnect. Reopen: view only.
 3. Check cross-origin, old epoch, logout, role downgrade and backgrounding. Expect rejection or close; no replay or disk capture. Stop the fixture and discard its test profile.
+4. While controlling a simulated device send visibility=false just before input is forwarded. Expect a cleared picture, a closed connection and no additional remote input. Reconnect: wait for a new frame and explicitly enable control again. Downgrade on Windows without refreshing 5900 and verify the next input batch is rejected.

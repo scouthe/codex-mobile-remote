@@ -2,6 +2,7 @@ import { onMounted, onUnmounted, ref, shallowRef, type Ref } from 'vue'
 import type { Host } from '../../shared/hub'
 import { scopeOf } from './client'
 import type { MirrorMeta } from './mirrorGeometry'
+import type { MirrorCommand, MirrorInput } from '../../server/multiHost/mirrorProtocol'
 
 export function useWindowMirror(host: Host, canvas: Ref<HTMLCanvasElement | undefined>, close: () => void) {
   const live = ref(false), control = ref(false), switching = ref(false)
@@ -13,12 +14,12 @@ export function useWindowMirror(host: Host, canvas: Ref<HTMLCanvasElement | unde
   let queued: { data: Blob; meta: MirrorMeta } | undefined
   let drawing = false
 
-  function send(payload: object) {
+  function send(payload: MirrorCommand) {
     if (ws?.readyState !== WebSocket.OPEN) return
     ws.send(JSON.stringify(payload))
   }
-  function input(payload: object) {
-    if (live.value && control.value && !switching.value) send(payload)
+  function input(payload: MirrorInput) {
+    if (!document.hidden && live.value && control.value && !switching.value) send(payload)
   }
   function toggleControl() {
     if (!live.value || switching.value) return
@@ -93,7 +94,9 @@ export function useWindowMirror(host: Host, canvas: Ref<HTMLCanvasElement | unde
         case 'ready': ready = true; resize(); break
         case 'meta': meta = event.meta; break
         case 'control': switching.value = false; control.value = event.enabled; break
-        case 'visibility': message.value = event.visible ? '' : '窗口不可见，请在 Windows 恢复窗口。'; break
+        case 'visibility':
+          if (!event.visible) stop('窗口不可见，已停止镜像。请恢复 Windows 窗口后重新连接。')
+          break
         case 'warning': message.value = 'Windows 未接受该操作。'; break
         case 'error': stop('无法投屏，请从 Codex++ 启动并保持 Codex Desktop 打开。'); break
         case 'revoked': stop('镜像权限已撤销。'); break
@@ -105,7 +108,7 @@ export function useWindowMirror(host: Host, canvas: Ref<HTMLCanvasElement | unde
         : '镜像已断开，请检查网络及完全控制权限。')
     }
   }
-  function hide() { if (document.hidden) close() }
+  function hide() { if (document.hidden) { stop(); close() } }
   onMounted(() => {
     document.addEventListener('visibilitychange', hide)
     window.addEventListener('pagehide', close)
