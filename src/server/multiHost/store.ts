@@ -89,6 +89,18 @@ export class HubStore {
     return this.actions.filter(a => a.status === 'unknown' || a.awaitingReceipt)
   }
 
+  creationFor(hostId: string, threadId: string) {
+    return this.actions.find(a => a.hostId === hostId && a.threadId === threadId &&
+      a.operation === 'create' && a.initialSpeed !== undefined)
+  }
+
+  setInitialSpeed(hostId: string, threadId: string, speed: WindowsSpeed | null | undefined) {
+    const action = this.creationFor(hostId, threadId)
+    if (!action || action.initialSpeed === speed) return
+    this.save({ records: this.records, actions: this.actions.map(a =>
+      a === action ? { ...a, initialSpeed: speed } : a) })
+  }
+
   acknowledge(hostId: string, id: string) {
     if (this.actions.some(a => a.hostId === hostId && a.id === id && a.status === 'pending')) {
       throw new HubError('REQUEST_IN_PROGRESS', 409)

@@ -37,6 +37,7 @@ export const stateLabels = {
 const errors: Record<string, string> = {
   INVALID_DIRECTORY: '请选择 Windows 本地磁盘上的有效文件夹。',
   REQUEST_IN_PROGRESS: '正在创建对话，请稍候。',
+  STANDARD_REQUIRED: '尚未确认标准速度，首条消息未发送。请先切换到标准速度。',
   IDENTITY_MISMATCH: 'Windows 设备身份或网络通道改变，请重新核验。',
   READ_REJECTED: 'Windows 无法读取该会话或队列，请刷新后再试。',
   PASSWORD_REQUIRED: '请先为 5900 设置 Web 密码，再使用远程电脑。',

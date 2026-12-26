@@ -21,26 +21,26 @@
       <p v-else>这台电脑有待处理的请求，请在 Windows Desktop 上确认。</p>
     </div>
     <div v-if="host.role !== 'view'" class="agent-composer">
-      <small v-if="created && speed === null">{{ host.role === 'full' ? '已创建，标准速度未确认。请先核对 Windows 设置。' : '速度沿用 Windows 设置，完全控制可更改。' }}</small>
+      <small v-if="requiresStandard" role="alert">{{ host.role === 'full' ? '首条消息暂未开放，请先点击「设为标准」。' : '请先在 Windows 将此对话设为标准速度，再刷新连接。' }}</small>
       <textarea v-model="draft" :disabled="!connected || busy" :placeholder="'向 ' + host.name + ' 发送消息…'"
         aria-label="远程消息" @keydown.ctrl.enter.prevent="send(defaultIntent)" />
       <small v-if="host.protocol === 'ordinary' && running">普通版引导和停止作用于 Windows 收到请求时的当前任务。</small>
       <div class="agent-composer-controls">
         <small>{{ host.name }}</small>
         <button v-if="host.protocol === 'ordinary' && host.role === 'full'" class="hub-link windows-speed"
-          :disabled="busy || !connected || running" @click="changeSpeed" :aria-pressed="speed === 'fast'"
-          :title="speed === 'standard' ? '开启 Fast，可能增加费用' : '切换到标准速度'">
-          {{ speed === 'fast' ? '⚡ Fast' : speed === 'standard' ? '标准速度' : '设为标准' }}
+          :disabled="busy || !connected || running" @click="changeSpeed" :aria-pressed="!requiresStandard && speed === 'fast'"
+          :title="!requiresStandard && speed === 'standard' ? '开启 Fast，可能增加费用' : '切换到标准速度'">
+          {{ requiresStandard ? '设为标准' : speed === 'fast' ? '⚡ Fast' : speed === 'standard' ? '标准速度' : '设为标准' }}
         </button>
         <button v-if="target && host.features?.interrupt" class="hub-link" :disabled="busy || !connected || stopping === target" @click="stop">
           {{ stopping === target ? '正在停止…' : '停止' }}
         </button>
         <button v-if="target && host.features?.messageIntents.steer" class="hub-link"
-          :disabled="!draft.trim() || busy || !connected" @click="send('steer')">引导</button>
-        <button v-if="host.features?.messageIntents.queue" class="agent-create" :disabled="!draft.trim() || busy || !connected"
+          :disabled="!canSend" @click="send('steer')">引导</button>
+        <button v-if="host.features?.messageIntents.queue" class="agent-create" :disabled="!canSend"
           @click="send(defaultIntent)">{{ running ? '排队' : '发送' }}</button>
         <button v-else-if="host.features?.messageIntents.send" class="agent-create"
-          :disabled="running || !draft.trim() || busy || !connected" @click="send('send')">仅空闲时发送</button>
+          :disabled="running || !canSend" @click="send('send')">仅空闲时发送</button>
         <small v-else>未开放普通发送</small>
       </div>
     </div>
@@ -57,7 +57,7 @@ import type { UiMessage, UiServerRequestReply } from '../../types/codex'
 import { describe, hub, HubFailure, requestId, scopeOf } from './client'
 import { isAndroidConversationCacheEnabled, readAndroidConversationCache, writeAndroidConversationCache } from '../../cache/androidConversationCache'
 
-import type { CreatedWindowsThread, WindowsSpeed } from '../../shared/windows'
+import { windowsSpeedOf, type CreatedWindowsThread, type WindowsSpeed } from '../../shared/windows'
 const props = defineProps<{ host: Host; id: string; created?: CreatedWindowsThread }>()
 const emit = defineEmits<{ refresh: []; disconnected: [error: unknown]; uncertain: [] }>()
 const scope = { ...scopeOf(props.host), threadId: props.id }
@@ -66,13 +66,16 @@ const view = shallowRef<ThreadView>()
 const draft = ref(''), busy = ref(false), error = ref(''), stopping = ref('')
 const connected = ref(false), loading = ref(false)
 const speed = ref<WindowsSpeed | null>(props.created?.speed ?? null)
+const requiresStandard = ref(props.created?.speed === null)
+const canSend = computed(() => !!draft.value.trim() && !busy.value && connected.value && !requiresStandard.value)
 async function changeSpeed() {
   if (busy.value || !connected.value || running.value || props.host.role !== 'full') return
   busy.value = true
   error.value = ''
   try {
-    const result = await hub<{ speed: WindowsSpeed }>('windowsSpeed', { ...scope, speed: speed.value === 'standard' ? 'fast' : 'standard' })
+    const result = await hub<{ speed: WindowsSpeed }>('windowsSpeed', { ...scope, speed: !requiresStandard.value && speed.value === 'standard' ? 'fast' : 'standard' })
     speed.value = result.speed
+    requiresStandard.value = false
   } catch (err) {
     speed.value = null
     error.value = describe(err)
@@ -181,6 +184,7 @@ async function act(op: string, fields: object) {
   } catch (err) {
     if (abort.signal.aborted) return false
     error.value = describe(err)
+    if (err instanceof HubFailure && err.message === 'STANDARD_REQUIRED') requiresStandard.value = true
     if (err instanceof HubFailure && err.message === 'RESULT_UNKNOWN') {
       emit('uncertain')
       if (op === 'message') draft.value = ''
@@ -190,7 +194,7 @@ async function act(op: string, fields: object) {
   } finally { busy.value = false }
 }
 async function send(intent: 'send'|'queue'|'steer') {
-  if (!draft.value.trim() || !props.host.features?.messageIntents[intent] || intent === 'steer' && !target.value) return
+  if (!canSend.value || !props.host.features?.messageIntents[intent] || intent === 'steer' && !target.value) return
   const action = { intent, text: draft.value, clientRequestId: requestId(),
     ...(intent === 'steer' && { expectedTurnId: target.value }) }
   if (await act('message', { action })) draft.value = ''
@@ -219,7 +223,9 @@ function apply(next: ThreadView) {
   const old = target.value
   view.value = next
   const tier = next.controls?.serviceTier
-  if (tier !== undefined) speed.value = tier === 'fast' || tier === 'priority' ? 'fast' : tier === null || tier === 'standard' ? 'standard' : null
+  if (tier !== undefined) speed.value = windowsSpeedOf(tier)
+  if (next.requiresStandard !== undefined) requiresStandard.value = next.requiresStandard
+  else if (next.turns.length || speed.value === 'standard') requiresStandard.value = false
   cached.value = []
   scheduleSave()
   connected.value = true

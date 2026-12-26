@@ -6,13 +6,51 @@ import { join } from 'node:path'
 import { HubStore } from './store.js'
 import { HostManager } from './manager.js'
 import { HubError } from './transport.js'
-import { directoryKey, localDrivePath } from '../../shared/windows.js'
+import { directoryKey, localDrivePath, windowsSpeedOf } from '../../shared/windows.js'
 
 it('accepts only local drive paths and joins native/extended paths under one project', () => {
   expect(directoryKey('\\\\?\\D:\\Code\\项目')).toBe(directoryKey('d:/code/项目/'))
   for (const path of ['D:relative', 'C:\\..\\foo', '\\\\server\\share', '/home/me', 'file:///C:/', '\\\\.\\pipe\\a', 'C:\\a\n']) {
     expect(localDrivePath(path)).toBe('')
   }
+})
+
+it('requires a verified first-turn tier after restart and never silently inherits Fast', async () => {
+  expect([null, 'standard', 'priority', 'fast', undefined, 'flex'].map(windowsSpeedOf))
+    .toEqual(['standard','standard','fast','fast',null,null])
+  const dir = mkdtempSync(join(tmpdir(), 'windows-tier-'))
+  const deviceId = randomUUID(), threadId = randomUUID(), hostId = 'win-' + deviceId
+  const store = new HubStore(dir)
+  const sent: unknown[] = []
+  let tier: string | undefined = 'fast'
+  store.replace(deviceId, { hostId: deviceId, deviceId, origin: 'https://192.168.1.8:57361',
+    name: 'Test', fingerprint: 'a'.repeat(64), token: 'b'.repeat(64) })
+  const request = { id: randomUUID(), hostId, deviceId, threadId: '', operation: 'create', status: 'pending' as const, at: Date.now() }
+  store.begin(request)
+  store.finish(request, 'confirmed', threadId)
+  store.acknowledge(hostId, request.id)
+  const m = new HostManager(new HubStore(dir), async (_, path, body) => {
+    if (path === '/api/me') return { id: deviceId, role:'full', name:'Hub', host:'Test', kind:'device', connection:'lan' }
+    if (path.endsWith('/settings')) tier = (body as { serviceTier?: string }).serviceTier || 'standard'
+    if (path.endsWith('/messages')) { sent.push(body); return { kind:'start' } }
+    return { threadId, turns: [], controls: {serviceTier:tier} }
+  }, true)
+  try {
+    const host = await m.connect(hostId)
+    const scope = { ...host, instanceEpoch: host.instanceEpoch! }
+    const send = () => m.write(scope, threadId, { intent:'send', text:'test', clientRequestId: randomUUID() })
+    expect((await m.view(scope, threadId)).requiresStandard).toBe(true)
+    await expect(send()).rejects.toThrow('STANDARD_REQUIRED')
+    tier = undefined
+    await expect(send()).rejects.toThrow('STANDARD_REQUIRED')
+    expect(sent).toHaveLength(0)
+    await expect(m.windowsSpeed(scope, threadId, 'standard')).resolves.toBe('standard')
+    expect((await m.view(scope, threadId)).requiresStandard).toBe(false)
+    await m.windowsSpeed(scope, threadId, 'fast')
+    await send()
+    expect(sent).toHaveLength(1)
+    expect(m.store.creationFor(hostId, threadId)).toBeUndefined()
+  } finally { m.close(); rmSync(dir, { recursive: true, force: true }) }
 })
 
 it('creates on the paired device, separates speed from creation, and fences duplicate or stale writes', async () => {

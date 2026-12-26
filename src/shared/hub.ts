@@ -63,7 +63,7 @@ export const meta = z.object({
   earlierCursor: z.string().nullish(), truncatedTurns: z.number().int().nonnegative().optional(),
 })
 export const snapshot = meta.extend({ turns })
-export type ThreadView = z.infer<typeof snapshot>
+export type ThreadView = z.infer<typeof snapshot> & { requiresStandard?: boolean }
 export type Pending = z.infer<typeof pending>
 export type Earlier = z.infer<typeof earlier>
 

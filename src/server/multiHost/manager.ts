@@ -1,10 +1,10 @@
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { ordinaryIdentity } from './ordinary.js'
-import { localDrivePath, type CreatedWindowsThread, type WindowsFolders, type WindowsSpeed } from '../../shared/windows.js'
+import { localDrivePath, windowsSpeedOf, type CreatedWindowsThread, type WindowsFolders, type WindowsSpeed } from '../../shared/windows.js'
 import {
   capabilities, identity, paired, projects, page, snapshot, earlier, queued,
-  threadId, requestKey, type Host, type Action, type Pending,
+  threadId, requestKey, type Host, type Action, type Pending, type ThreadView,
 } from '../../shared/hub.js'
 import { call, HubError, parsePairLink } from './transport.js'
 import { HubStore, type RecordHost, type Tracked } from './store.js'
@@ -260,10 +260,10 @@ export class HostManager {
     const serviceTier = speed === 'fast' ? 'fast' : null
     const result = await this.dispatch(scope, remotePath(id) + '/settings', { serviceTier })
     const response = z.object({ threadId, controls: z.object({ serviceTier: z.string().nullable() }) }).safeParse(result)
-    const actual = response.data?.controls.serviceTier
-    if (response.data?.threadId !== id || (speed === 'standard' ? actual !== null : actual !== 'fast' && actual !== 'priority')) {
+    if (response.data?.threadId !== id || windowsSpeedOf(response.data.controls.serviceTier) !== speed) {
       throw new HubError('RESULT_UNKNOWN', 502)
     }
+    this.store.setInitialSpeed(scope.hostId, id, speed)
     return speed
   }
 
@@ -279,7 +279,17 @@ export class HostManager {
   async view(scope: Scope, id: string) {
     const v = snapshot.parse(await this.dispatch(scope, remotePath(id) + '?sync=1&viewer=1'))
     if (v.threadId !== id) throw new HubError('PROTOCOL_MISMATCH')
-    return v
+    return this.withSpeedGuard(scope, v)
+  }
+
+  withSpeedGuard(scope: Scope, view: ThreadView): ThreadView {
+    if (!this.ordinary || view.turns.length || view.truncatedTurns) return view
+    const created = this.store.creationFor(scope.hostId, view.threadId)
+    if (!created) return view
+    const tier = view.controls?.serviceTier
+    const actual = tier === undefined ? created.initialSpeed : windowsSpeedOf(tier)
+    const allowed = actual === 'standard' || (actual === 'fast' && created.initialSpeed === 'fast')
+    return { ...view, requiresStandard: !allowed }
   }
 
   async history(scope: Scope, id: string, before: string, cursor: string) {
@@ -363,6 +373,7 @@ export class HostManager {
     this.current(scope, 'message')
     const path = remotePath(id)
     const v = await this.view(scope, id)
+    if ('intent' in action && v.requiresStandard) throw new HubError('STANDARD_REQUIRED', 409)
     const last = v.turns.at(-1)
     const active = last?.status === 'inProgress' ? last.turnId : undefined
     const busy = v.runtime === 'active' || !!active
@@ -378,6 +389,7 @@ export class HostManager {
     }
     if (action.intent === 'queue') {
       await this.dispatch(scope, path + '/queue', { action: 'add', text: action.text })
+      this.store.setInitialSpeed(scope.hostId, id, undefined)
       return { ...ref, disposition: 'queue_accepted' }
     }
     const response = await this.dispatch(scope, path + '/messages', { text: action.text })
@@ -385,6 +397,7 @@ export class HostManager {
     if (!receipt.success || receipt.data.kind !== (action.intent === 'steer' ? 'steer' : 'start')) {
       throw new HubError('RESULT_UNKNOWN', 502)
     }
+    this.store.setInitialSpeed(scope.hostId, id, undefined)
     return { ...ref, disposition: action.intent === 'steer' ? 'steered' : 'started' }
   }
 

@@ -59,7 +59,7 @@ export async function streamThread(manager: HostManager, scope: Scope, id: strin
           // Collapse bursts of upstream deltas to at most 5 renders/sec.
           timer ??= setTimeout(() => {
             timer = undefined
-            if (base) publish('view', base.view)
+            if (base) publish('view', manager.withSpeedGuard(scope, base.view))
           }, 200)
         } catch {
           base = undefined

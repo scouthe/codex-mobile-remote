@@ -68,6 +68,7 @@ Use a simulated ordinary 2.9.19 peer, a paired device, and two local drive direc
 2. With full access, open 选择文件夹新建, browse from home, go up a level and enter another drive path. Confirm the displayed directory. The thread should appear immediately and default to standard. Toggle Fast manually; only that thread may change.
 3. Simulate a lost create receipt, check that no retry occurs, and acknowledge only after checking Windows. Simulate a successful create with failed settings: keep the thread and show an unconfirmed speed. Discard mock state after testing.
 4. Drop the downstream response *after* Windows confirmed creation. Both entry points must stay locked, even after reload. “打开已创建的对话” opens the original ID without another POST to Windows. Discard the simulated store.
+5. On a new empty Windows thread, fail the speed update and return Fast or an absent tier. Neither Send nor Ctrl+Enter may send before standard is confirmed, including after refresh. Check both null and "standard" receipts. Explicit Fast must work after confirmation; older threads should remain unchanged.
 
 ### Windows Codex window mirror
 

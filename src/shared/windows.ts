@@ -20,3 +20,10 @@ export type WindowsFolders = {
 
 export type WindowsSpeed = 'standard' | 'fast'
 export type CreatedWindowsThread = { threadId: string; speed: WindowsSpeed | null }
+
+// Missing or unfamiliar tiers are not proof of standard speed.
+export function windowsSpeedOf(tier: unknown): WindowsSpeed | null {
+  if (tier === null || tier === 'standard') return 'standard'
+  if (tier === 'fast' || tier === 'priority') return 'fast'
+  return null
+}
