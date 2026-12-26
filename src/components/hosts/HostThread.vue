@@ -26,7 +26,10 @@
         aria-label="远程消息" @keydown.ctrl.enter.prevent="send(defaultIntent)" />
       <small v-if="host.protocol === 'ordinary' && running">普通版引导和停止作用于 Windows 收到请求时的当前任务。</small>
       <div class="agent-composer-controls">
-        <small>{{ host.name }}</small>
+        <WindowsModelPicker v-if="host.protocol === 'ordinary' && host.role === 'full' && host.features?.modelSelection"
+          :host="host" :thread-id="id" :model="model" :saving="savingModel"
+          :disabled="busy || !connected || running" @current="model = $event" @select="changeModel" />
+        <small v-else>{{ host.name }}</small>
         <button v-if="host.protocol === 'ordinary' && host.role === 'full'" class="hub-link windows-speed"
           :disabled="busy || !connected || running" @click="changeSpeed" :aria-pressed="!requiresStandard && speed === 'fast'"
           :title="!requiresStandard && speed === 'standard' ? '开启 Fast，可能增加费用' : '切换到标准速度'">
@@ -51,13 +54,14 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import ThreadConversation from '../content/ThreadConversation.vue'
 import ThreadQuestionCard from '../content/ThreadQuestionCard.vue'
+import WindowsModelPicker from './WindowsModelPicker.vue'
 import type { Host, Earlier, ThreadView, RemoteQueue } from '../../shared/hub'
 import { requestKey, threadKey } from '../../shared/hubKeys'
 import type { UiMessage, UiServerRequestReply } from '../../types/codex'
 import { describe, hub, HubFailure, requestId, scopeOf } from './client'
 import { isAndroidConversationCacheEnabled, readAndroidConversationCache, writeAndroidConversationCache } from '../../cache/androidConversationCache'
 
-import { windowsSpeedOf, type CreatedWindowsThread, type WindowsSpeed } from '../../shared/windows'
+import { windowsModelOf, windowsSpeedOf, type CreatedWindowsThread, type WindowsSpeed } from '../../shared/windows'
 const props = defineProps<{ host: Host; id: string; created?: CreatedWindowsThread }>()
 const emit = defineEmits<{ refresh: []; disconnected: [error: unknown]; uncertain: [] }>()
 const scope = { ...scopeOf(props.host), threadId: props.id }
@@ -68,6 +72,25 @@ const connected = ref(false), loading = ref(false)
 const speed = ref<WindowsSpeed | null>(props.created?.speed ?? null)
 const requiresStandard = ref(props.created?.speed === null)
 const canSend = computed(() => !!draft.value.trim() && !busy.value && connected.value && !requiresStandard.value)
+const model = ref(''), savingModel = ref(false)
+async function changeModel(id: string) {
+  if (busy.value || !connected.value || running.value || props.host.role !== 'full' || id === model.value) return
+  busy.value = savingModel.value = true
+  error.value = ''
+  try {
+    const result = await hub<{ model: string; serviceTier?: string | null }>('windowsModel', { ...scope, model: id })
+    if (abort.signal.aborted) return
+    model.value = result.model
+    if (result.serviceTier !== undefined) speed.value = windowsSpeedOf(result.serviceTier)
+  } catch (err) {
+    if (abort.signal.aborted) return
+    error.value = describe(err)
+    if (err instanceof HubFailure && err.message === 'RESULT_UNKNOWN') {
+      model.value = ''
+      void refresh()
+    }
+  } finally { busy.value = savingModel.value = false }
+}
 async function changeSpeed() {
   if (busy.value || !connected.value || running.value || props.host.role !== 'full') return
   busy.value = true
@@ -222,6 +245,8 @@ function apply(next: ThreadView) {
   const initial = !view.value
   const old = target.value
   view.value = next
+  const currentModel = windowsModelOf(next)
+  if (currentModel) model.value = currentModel
   const tier = next.controls?.serviceTier
   if (tier !== undefined) speed.value = windowsSpeedOf(tier)
   if (next.requiresStandard !== undefined) requiresStandard.value = next.requiresStandard

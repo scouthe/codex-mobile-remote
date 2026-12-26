@@ -70,6 +70,13 @@ Use a simulated ordinary 2.9.19 peer, a paired device, and two local drive direc
 4. Drop the downstream response *after* Windows confirmed creation. Both entry points must stay locked, even after reload. “打开已创建的对话” opens the original ID without another POST to Windows. Discard the simulated store.
 5. On a new empty Windows thread, fail the speed update and return Fast or an absent tier. Neither Send nor Ctrl+Enter may send before standard is confirmed, including after refresh. Check both null and "standard" receipts. Explicit Fast must work after confirmation; older threads should remain unchanged.
 
+### Windows conversation model selection
+
+Use a simulated ordinary device with two conversations, different model IDs, and at least nine options. Check 375×812 light and 768×1024 dark.
+
+1. In a full-control idle chat the left composer button shows the current Windows model. Opening a chat should not load the catalog. Tap the button, search and select a different remote model. Only that thread's settings should receive a single model ID, without changing speed, effort or local config.
+2. Refresh, then switch conversations. Verify the selected model persists for the first and does not leak into the second. Check running, downgraded, missing model and lost result cases; no silent switch or retry. Discard simulated devices and browser data.
+
 ### Windows Codex window mirror
 
 Use a simulated full device with a JPEG fixture, phone light and tablet dark. No real keyboard or mouse input.

@@ -21,6 +21,15 @@ export type WindowsFolders = {
 export type WindowsSpeed = 'standard' | 'fast'
 export type CreatedWindowsThread = { threadId: string; speed: WindowsSpeed | null }
 
+export type WindowsModels = {
+  models: Array<{ id: string; label: string }>
+  current: string | null
+}
+
+export function windowsModelOf(view: { model?: string | null; controls?: { model?: string | null } | null }) {
+  return view.controls?.model || view.model || null
+}
+
 // Missing or unfamiliar tiers are not proof of standard speed.
 export function windowsSpeedOf(tier: unknown): WindowsSpeed | null {
   if (tier === null || tier === 'standard') return 'standard'

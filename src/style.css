@@ -2538,6 +2538,22 @@
 .win-folders .hub-link { display:flex; width:100%; align-items:center; gap:8px; text-align:left; }
 .win-folders span { flex:1; overflow-wrap:anywhere; }
 .windows-folder p { font-size:14px; padding:12px; }
+.hub-main .win-model-trigger { display:flex; align-items:center; min-width:0; flex:1 1 72px; gap:5px; font-size:13px; text-align:left; padding-inline:2px; min-height:40px; }
+.win-model-trigger span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.win-model-trigger svg { width:15px; height:15px; flex:none; }
+.win-model-dialog[open] { max-height:min(78dvh,580px); gap:10px; }
+.win-model-dialog header,.win-model-dialog header>div { min-width:0; }
+.win-model-dialog input { flex:none; width:100%; }
+.hub-main .agent-composer-controls .win-model-dialog small { display:block; max-width:none; white-space:normal; overflow-wrap:anywhere; font-size:12px; }
+.win-model-options { display:grid; overflow-y:auto; overscroll-behavior:contain; gap:4px; }
+.win-model-options .hub-link { display:flex; min-height:46px; align-items:center; justify-content:space-between; width:100%; gap:12px; text-align:left; overflow-wrap:anywhere; }
+.win-model-options .hub-link[aria-pressed=true] { background:var(--hub-selected); font-weight:600; }
+.win-model-options .hub-link[aria-pressed=true]>span:last-child { font-size:18px; }
+.hub-main .agent-composer-controls:has(.win-model-trigger) { column-gap:6px; }
+@media (max-width:520px) {
+  .hub-main .agent-composer-controls:has(.win-model-trigger)>.hub-link { padding-inline:5px; font-size:13px; }
+  .hub-main .agent-composer-controls:has(.win-model-trigger)>.agent-create { padding:10px 13px; }
+}
 :root.dark .windows-folder { background:#18181b; color:#e4e4e7; }
 .windows-tree summary { padding:7px; cursor:pointer; border-radius:8px; font-size:13px; }
 .windows-tree summary span { display:inline-block; max-width:80%; vertical-align:middle; }

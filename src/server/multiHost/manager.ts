@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { ordinaryIdentity } from './ordinary.js'
-import { localDrivePath, windowsSpeedOf, type CreatedWindowsThread, type WindowsFolders, type WindowsSpeed } from '../../shared/windows.js'
+import { localDrivePath, windowsModelOf, windowsSpeedOf, type CreatedWindowsThread, type WindowsFolders, type WindowsModels, type WindowsSpeed } from '../../shared/windows.js'
 import {
   capabilities, identity, paired, projects, page, snapshot, earlier, queued,
   threadId, requestKey, type Host, type Action, type Pending, type ThreadView,
@@ -14,6 +14,15 @@ export type Scope = { hostId: string; deviceId: string; instanceEpoch: string }
 export const remotePath = (id: string) => '/api/threads/' + threadId.parse(id)
 
 const localPath = z.string().transform(localDrivePath).pipe(z.string().min(1))
+const modelId = z.string().max(512).regex(/\S/)
+const modelOptions = z.object({
+  models: z.array(z.object({ id: modelId, label: z.string().nullish() })),
+  current: z.object({ model: modelId.nullish() }).nullish(),
+})
+const modelReceipt = z.object({
+  threadId, model: modelId.nullish(),
+  controls: z.object({ model: modelId.nullish(), serviceTier: z.string().nullish() }).nullish(),
+})
 const folders = z.object({
   path: localPath,
   parent: localPath.nullable(),
@@ -100,6 +109,7 @@ export class HostManager {
         threads: true, stream: true, projects: false, fork: false, queue: writable,
         terminal: false, computerUse: null, browserUse: null, interrupt: writable,
         approval: me.role === 'full', userInput: me.role === 'full',
+        modelSelection: me.role === 'full',
         messageIntents: { send: writable, queue: writable, steer: writable },
       } }
     }
@@ -253,6 +263,35 @@ export class HostManager {
       throw new HubError('INVALID_DIRECTORY')
     }
     return result.data
+  }
+
+  async windowsModels(scope: Scope, id: string): Promise<WindowsModels> {
+    if (!this.ordinary) throw new HubError('UNSUPPORTED_CAPABILITY', 501)
+    this.current(scope, 'full')
+    const result = modelOptions.safeParse(await this.dispatch(scope, remotePath(id) + '/options'))
+    if (!result.success) throw new HubError('MODEL_LIST_UNAVAILABLE', 502)
+    // Keep the exact Windows IDs, including any provider prefix. No Ubuntu fallback.
+    const names = new Map(result.data.models.map(row => [row.id, row.label?.trim() || row.id]))
+    return { models: Array.from(names, ([id,label]) => ({ id, label })), current: result.data.current?.model ?? null }
+  }
+
+  async setWindowsModel(scope: Scope, id: string, model: string) {
+    await this.ordinaryAccess(scope, 'full')
+    const key = JSON.stringify([scope.hostId, id])
+    if (this.writing.has(key)) throw new HubError('REQUEST_IN_PROGRESS', 409)
+    this.writing.add(key)
+    try {
+      const options = await this.windowsModels(scope, id)
+      if (!options.models.some(row => row.id === model)) throw new HubError('MODEL_NOT_AVAILABLE', 409)
+      const view = await this.view(scope, id)
+      if (view.runtime === 'active' || view.turns.at(-1)?.status === 'inProgress') throw new HubError('THREAD_BUSY', 409)
+      this.current(scope, 'full')
+      const result = modelReceipt.safeParse(await this.dispatch(scope, remotePath(id) + '/settings', { model }))
+      if (!result.success || result.data.threadId !== id || windowsModelOf(result.data) !== model) {
+        throw new HubError('RESULT_UNKNOWN', 502)
+      }
+      return { model, serviceTier: result.data.controls?.serviceTier }
+    } finally { this.writing.delete(key) }
   }
 
   async windowsSpeed(scope: Scope, id: string, speed: WindowsSpeed) {
