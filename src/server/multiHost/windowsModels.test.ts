@@ -43,8 +43,9 @@ it('uses the Windows catalog and sends only the selected ID to the original idle
     const full = await connect()
     expect(full.features?.modelSelection).toBe(true)
     expect((await m.view(full,id)).controls?.model).toBe('gpt-6.3-astra')
-    expect(await m.windowsModels(full, id)).toEqual({ current: 'gpt-6.3-astra',
-      models: [{ id: model, label: 'Model X' }, { id:'gpt-6.3-astra', label:'gpt-6.3-astra' }] })
+    expect(await m.windowsModels(full, id)).toEqual({ current: 'gpt-6.3-astra', effort: null,
+      models: [{ id: model, label: 'Model X', efforts: [], defaultEffort: null },
+        { id:'gpt-6.3-astra', label:'gpt-6.3-astra', efforts: [], defaultEffort: null }] })
     await expect(m.setWindowsModel(full, id, 'local-only')).rejects.toThrow('MODEL_NOT_AVAILABLE')
     removed = true
     await expect(m.setWindowsModel(full, id, model)).rejects.toThrow('MODEL_NOT_AVAILABLE')
@@ -63,4 +64,56 @@ it('uses the Windows catalog and sends only the selected ID to the original idle
     await expect(m.setWindowsModel(full, id, model)).rejects.toThrow('DESKTOP_DISCONNECTED')
     expect(posts).toHaveLength(3)
   } finally { m.close(); rmSync(root, {recursive: true, force: true}) }
+})
+
+it('uses the active Windows model’s advertised reasoning levels and confirms effort-only writes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'windows-effort-'))
+  const deviceId = randomUUID(), id = randomUUID(), model = 'gpt-6.3-astra', other = 'other'
+  const store = new HubStore(root)
+  store.replace(deviceId, { hostId: deviceId, deviceId, origin: 'https://192.168.1.8:57361',
+    name: 'Test', fingerprint: 'a'.repeat(64), token: 'b'.repeat(64) })
+  const efforts = ['low','medium','high','xhigh','max','ultra','persistent']
+  let active = model, effort: string | null = 'xhigh', busy = false, mismatch = false, role = 'full'
+  const posts: unknown[] = []
+  const base = '/api/threads/' + id
+  const m = new HostManager(store, async (_, path, body) => {
+    if (path === '/api/me') return { id: deviceId, role, name: 'Hub', host: 'Test', kind: 'device', connection: 'lan' }
+    if (path === base + '/options') return { models: [{ id:model, efforts, defaultEffort:'medium' },
+      { id:other, efforts:['low','high'], defaultEffort:'high' }], current: { model:active, effort } }
+    if (path === base + '/settings') {
+      posts.push(body)
+      if (!mismatch) {
+        const change = body as { model?: string; effort?: string | null }
+        if (change.model) active = change.model
+        if (change.effort !== undefined) effort = change.effort
+      }
+    }
+    return { threadId:id, turns:[], runtime:busy ? 'active':'idle', controls: { model:active, effort, serviceTier:null } }
+  }, true)
+  try {
+    const h = await m.connect('win-' + deviceId)
+    const scope = { ...h, instanceEpoch:h.instanceEpoch! }
+    const options = await m.windowsModels(scope, id)
+    expect(options.effort).toBe('xhigh')
+    expect(options.models[0].efforts).toEqual(efforts)
+    await expect(m.setWindowsModel(scope,id,model,'none')).rejects.toThrow('EFFORT_NOT_AVAILABLE')
+    await expect(m.setWindowsModel(scope,id,other,'high')).rejects.toThrow('MODEL_CHANGED')
+    busy = true
+    await expect(m.setWindowsModel(scope,id,model,'persistent')).rejects.toThrow('THREAD_BUSY')
+    busy = false
+    expect(posts).toHaveLength(0)
+    await m.setWindowsModel(scope,id,model,'ultra')
+    await m.setWindowsModel(scope,id,model,'persistent')
+    expect((await m.view(scope,id)).controls?.effort).toBe('persistent')
+    await m.setWindowsModel(scope,id,model,'ultra')
+    await m.setWindowsModel(scope,id,model,'persistent')
+    await m.setWindowsModel(scope,id,other)
+    expect(posts).toEqual([{effort:'ultra'}, {effort:'persistent'}, {effort:'ultra'}, {effort:'persistent'}, {model:other, effort:'high'}])
+    await expect(m.setWindowsModel(scope,id,other,'persistent')).rejects.toThrow('EFFORT_NOT_AVAILABLE')
+    mismatch = true
+    await expect(m.setWindowsModel(scope,id,other,'low')).rejects.toThrow('RESULT_UNKNOWN')
+    role = 'message'
+    await expect(m.setWindowsModel(scope,id,other,'low')).rejects.toThrow('DESKTOP_DISCONNECTED')
+    expect(posts).toHaveLength(6)
+  } finally { m.close(); rmSync(root, {recursive:true,force:true}) }
 })

@@ -77,6 +77,14 @@ Use a simulated ordinary device with two conversations, different model IDs, and
 1. In a full-control idle chat the left composer button shows the current Windows model. Opening a chat should not load the catalog. Tap the button, search and select a different remote model. Only that thread's settings should receive a single model ID, without changing speed, effort or local config.
 2. Refresh, then switch conversations. Verify the selected model persists for the first and does not leak into the second. Check running, downgraded, missing model and lost result cases; no silent switch or retry. Discard simulated devices and browser data.
 
+### Windows reasoning effort and Persistent
+
+Use a simulated full-control Windows test conversation on 375×812 light and 768×1024 dark. Advertise seven effort levels (low through persistent) on one model and only three on another.
+
+1. Check the current xhigh label from the initial snapshot, select Ultra, then ∞ Persistent. The menu should warn about usage. Only effort may be written; model, Fast and local settings must not change. Select Persistent again to restore Ultra.
+2. Reload while Persistent is active. The active label must survive. Without a previous selection, toggling off restores the model default. Switch to the three-level model and confirm there is no Persistent option. Check a second thread retains its own effort.
+3. Simulate an active turn, a model change on Desktop, a lost response or a downgrade of device privileges. No stale effort write or automatic retry is allowed. Discard test fixtures.
+
 ### Windows Codex window mirror
 
 Use a simulated full device with a JPEG fixture, phone light and tablet dark. No real keyboard or mouse input.

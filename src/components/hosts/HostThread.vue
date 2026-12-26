@@ -27,8 +27,8 @@
       <small v-if="host.protocol === 'ordinary' && running">普通版引导和停止作用于 Windows 收到请求时的当前任务。</small>
       <div class="agent-composer-controls">
         <WindowsModelPicker v-if="host.protocol === 'ordinary' && host.role === 'full' && host.features?.modelSelection"
-          :host="host" :thread-id="id" :model="model" :saving="savingModel"
-          :disabled="busy || !connected || running" @current="model = $event" @select="changeModel" />
+          :host="host" :thread-id="id" :model="model" :effort="effort" :saving="savingModel"
+          :disabled="busy || !connected || running" @current="applyModel" @select="changeModel" />
         <small v-else>{{ host.name }}</small>
         <button v-if="host.protocol === 'ordinary' && host.role === 'full'" class="hub-link windows-speed"
           :disabled="busy || !connected || running" @click="changeSpeed" :aria-pressed="!requiresStandard && speed === 'fast'"
@@ -61,7 +61,9 @@ import type { UiMessage, UiServerRequestReply } from '../../types/codex'
 import { describe, hub, HubFailure, requestId, scopeOf } from './client'
 import { isAndroidConversationCacheEnabled, readAndroidConversationCache, writeAndroidConversationCache } from '../../cache/androidConversationCache'
 
-import { windowsModelOf, windowsSpeedOf, type CreatedWindowsThread, type WindowsSpeed } from '../../shared/windows'
+import { windowsModelOf, windowsSpeedOf, type CreatedWindowsThread, type WindowsSpeed, type WindowsModelChange, type WindowsModelState } from '../../shared/windows'
+import { normalizeReasoningEffort } from '../../modelCapabilities'
+import type { ReasoningEffort } from '../../types/codex'
 const props = defineProps<{ host: Host; id: string; created?: CreatedWindowsThread }>()
 const emit = defineEmits<{ refresh: []; disconnected: [error: unknown]; uncertain: [] }>()
 const scope = { ...scopeOf(props.host), threadId: props.id }
@@ -72,24 +74,34 @@ const connected = ref(false), loading = ref(false)
 const speed = ref<WindowsSpeed | null>(props.created?.speed ?? null)
 const requiresStandard = ref(props.created?.speed === null)
 const canSend = computed(() => !!draft.value.trim() && !busy.value && connected.value && !requiresStandard.value)
-const model = ref(''), savingModel = ref(false)
-async function changeModel(id: string) {
-  if (busy.value || !connected.value || running.value || props.host.role !== 'full' || id === model.value) return
-  busy.value = savingModel.value = true
+const model = ref(''), effort = ref<ReasoningEffort | null>(null)
+const savingModel = ref<'model' | 'effort' | ''>('')
+function applyModel(state: WindowsModelChange) {
+  if (state.model !== model.value || state.effort !== undefined) effort.value = state.effort ?? null
+  model.value = state.model
+}
+async function changeModel(change: WindowsModelChange) {
+  if (busy.value || !connected.value || running.value || props.host.role !== 'full') return
+  const isEffort = change.effort !== undefined
+  if (isEffort ? change.model !== model.value : change.model === model.value) return
+  busy.value = true
+  savingModel.value = isEffort ? 'effort' : 'model'
   error.value = ''
   try {
-    const result = await hub<{ model: string; serviceTier?: string | null }>('windowsModel', { ...scope, model: id })
+    const result = isEffort
+      ? await hub<WindowsModelState>('windowsEffort', { ...scope, expectedModel: change.model, effort: change.effort })
+      : await hub<WindowsModelState>('windowsModel', { ...scope, model: change.model })
     if (abort.signal.aborted) return
-    model.value = result.model
+    applyModel(result)
     if (result.serviceTier !== undefined) speed.value = windowsSpeedOf(result.serviceTier)
   } catch (err) {
     if (abort.signal.aborted) return
     error.value = describe(err)
-    if (err instanceof HubFailure && err.message === 'RESULT_UNKNOWN') {
-      model.value = ''
+    if (err instanceof HubFailure && ['RESULT_UNKNOWN','MODEL_CHANGED'].includes(err.message)) {
+      applyModel({ model: '', effort: null })
       void refresh()
     }
-  } finally { busy.value = savingModel.value = false }
+  } finally { busy.value = false; savingModel.value = '' }
 }
 async function changeSpeed() {
   if (busy.value || !connected.value || running.value || props.host.role !== 'full') return
@@ -246,7 +258,8 @@ function apply(next: ThreadView) {
   const old = target.value
   view.value = next
   const currentModel = windowsModelOf(next)
-  if (currentModel) model.value = currentModel
+  if (currentModel) applyModel({ model: currentModel, effort: next.controls?.effort === undefined
+    ? undefined : normalizeReasoningEffort(next.controls.effort) || null })
   const tier = next.controls?.serviceTier
   if (tier !== undefined) speed.value = windowsSpeedOf(tier)
   if (next.requiresStandard !== undefined) requiresStandard.value = next.requiresStandard

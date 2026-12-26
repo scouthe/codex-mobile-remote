@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { createMirrorGateway } from './mirror.js'
 import { z } from 'zod'
+import { REASONING_EFFORTS } from '../../types/codex.js'
 import { interrupt, message, threadId, uuid } from '../../shared/hub.js'
 import { HubStore } from './store.js'
 import { HostManager } from './manager.js'
@@ -27,6 +28,8 @@ const input = z.discriminatedUnion('op', [
   scopeSchema.extend({ op: z.literal('windowsSpeed'), threadId, speed: z.enum(['standard', 'fast']) }).strict(),
   scopeSchema.extend({ op: z.literal('windowsModels'), threadId }).strict(),
   scopeSchema.extend({ op: z.literal('windowsModel'), threadId, model: z.string().min(1).max(512) }).strict(),
+  scopeSchema.extend({ op: z.literal('windowsEffort'), threadId, expectedModel: z.string().min(1).max(512),
+    effort: z.enum(REASONING_EFFORTS).nullable() }).strict(),
   scopeSchema.extend({ op: z.literal('listThreads'), cursor }),
   scopeSchema.extend({ op: z.literal('changes'), since: cursor }),
   scopeSchema.extend({ op: z.literal('view'), threadId }),
@@ -52,6 +55,7 @@ async function dispatch(manager: HostManager, data: z.infer<typeof input>, res: 
     case 'windowsSpeed': return { speed: await manager.windowsSpeed(data, data.threadId, data.speed) }
     case 'windowsModels': return manager.windowsModels(data, data.threadId)
     case 'windowsModel': return manager.setWindowsModel(data, data.threadId, data.model)
+    case 'windowsEffort': return manager.setWindowsModel(data, data.threadId, data.expectedModel, data.effort)
     case 'listThreads': return manager.listThreads(data, data.cursor)
     case 'changes': {
       const poll = new AbortController()

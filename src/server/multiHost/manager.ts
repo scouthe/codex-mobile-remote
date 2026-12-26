@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { ordinaryIdentity } from './ordinary.js'
+import { REASONING_EFFORTS, type ReasoningEffort } from '../../types/codex.js'
+import { normalizeReasoningEffort } from '../../modelCapabilities.js'
 import { localDrivePath, windowsModelOf, windowsSpeedOf, type CreatedWindowsThread, type WindowsFolders, type WindowsModels, type WindowsSpeed } from '../../shared/windows.js'
 import {
   capabilities, identity, paired, projects, page, snapshot, earlier, queued,
@@ -16,12 +18,13 @@ export const remotePath = (id: string) => '/api/threads/' + threadId.parse(id)
 const localPath = z.string().transform(localDrivePath).pipe(z.string().min(1))
 const modelId = z.string().max(512).regex(/\S/)
 const modelOptions = z.object({
-  models: z.array(z.object({ id: modelId, label: z.string().nullish() })),
-  current: z.object({ model: modelId.nullish() }).nullish(),
+  models: z.array(z.object({ id: modelId, label: z.string().nullish(),
+    efforts: z.array(z.string()).nullish(), defaultEffort: z.string().nullish() })),
+  current: z.object({ model: modelId.nullish(), effort: z.string().nullish() }).nullish(),
 })
 const modelReceipt = z.object({
   threadId, model: modelId.nullish(),
-  controls: z.object({ model: modelId.nullish(), serviceTier: z.string().nullish() }).nullish(),
+  controls: z.object({ model: modelId.nullish(), effort: z.string().nullish(), serviceTier: z.string().nullish() }).nullish(),
 })
 const folders = z.object({
   path: localPath,
@@ -109,7 +112,7 @@ export class HostManager {
         threads: true, stream: true, projects: false, fork: false, queue: writable,
         terminal: false, computerUse: null, browserUse: null, interrupt: writable,
         approval: me.role === 'full', userInput: me.role === 'full',
-        modelSelection: me.role === 'full',
+        modelSelection: me.role === 'full', reasoningEffort: me.role === 'full',
         messageIntents: { send: writable, queue: writable, steer: writable },
       } }
     }
@@ -271,26 +274,47 @@ export class HostManager {
     const result = modelOptions.safeParse(await this.dispatch(scope, remotePath(id) + '/options'))
     if (!result.success) throw new HubError('MODEL_LIST_UNAVAILABLE', 502)
     // Keep the exact Windows IDs, including any provider prefix. No Ubuntu fallback.
-    const names = new Map(result.data.models.map(row => [row.id, row.label?.trim() || row.id]))
-    return { models: Array.from(names, ([id,label]) => ({ id, label })), current: result.data.current?.model ?? null }
+    const models = new Map<string, WindowsModels['models'][number]>()
+    for (const row of result.data.models) {
+      const efforts = REASONING_EFFORTS.filter(e => row.efforts?.includes(e))
+      const defaultEffort = efforts.find(e => e === row.defaultEffort && e !== 'persistent') ?? null
+      models.set(row.id, { id: row.id, label: row.label?.trim() || row.id, efforts, defaultEffort })
+    }
+    const current = result.data.current
+    return { models: [...models.values()], current: current?.model ?? null,
+      effort: normalizeReasoningEffort(current?.effort) || null }
   }
 
-  async setWindowsModel(scope: Scope, id: string, model: string) {
+  async setWindowsModel(scope: Scope, id: string, model: string, effort?: ReasoningEffort | null) {
     await this.ordinaryAccess(scope, 'full')
     const key = JSON.stringify([scope.hostId, id])
     if (this.writing.has(key)) throw new HubError('REQUEST_IN_PROGRESS', 409)
     this.writing.add(key)
     try {
       const options = await this.windowsModels(scope, id)
-      if (!options.models.some(row => row.id === model)) throw new HubError('MODEL_NOT_AVAILABLE', 409)
+      const selected = options.models.find(row => row.id === model)
+      if (!selected) throw new HubError('MODEL_NOT_AVAILABLE', 409)
       const view = await this.view(scope, id)
       if (view.runtime === 'active' || view.turns.at(-1)?.status === 'inProgress') throw new HubError('THREAD_BUSY', 409)
+      // An effort selection must never silently switch back to a stale model.
+      if (effort !== undefined) {
+        if (options.current !== model || windowsModelOf(view) !== model) throw new HubError('MODEL_CHANGED', 409)
+        if (effort !== null && !selected.efforts.includes(effort)) throw new HubError('EFFORT_NOT_AVAILABLE', 409)
+      }
       this.current(scope, 'full')
-      const result = modelReceipt.safeParse(await this.dispatch(scope, remotePath(id) + '/settings', { model }))
+      const change = effort !== undefined ? { effort }
+        : options.effort === 'persistent' && !selected.efforts.includes('persistent')
+          ? { model, effort: selected.defaultEffort } : { model }
+      const result = modelReceipt.safeParse(await this.dispatch(scope, remotePath(id) + '/settings', change))
       if (!result.success || result.data.threadId !== id || windowsModelOf(result.data) !== model) {
         throw new HubError('RESULT_UNKNOWN', 502)
       }
-      return { model, serviceTier: result.data.controls?.serviceTier }
+      const controls = result.data.controls
+      if (change.effort !== undefined && controls?.effort !== change.effort &&
+        !(change.effort === null && controls?.effort === selected.defaultEffort)) {
+        throw new HubError('RESULT_UNKNOWN', 502)
+      }
+      return { model, effort: controls?.effort, serviceTier: controls?.serviceTier }
     } finally { this.writing.delete(key) }
   }
 

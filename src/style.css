@@ -2541,6 +2541,12 @@
 .hub-main .win-model-trigger { display:flex; align-items:center; min-width:0; flex:1 1 72px; gap:5px; font-size:13px; text-align:left; padding-inline:2px; min-height:40px; }
 .win-model-trigger span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .win-model-trigger svg { width:15px; height:15px; flex:none; }
+.hub-main .win-effort-trigger { display:flex; align-items:center; gap:3px; min-height:40px; font-size:13px; padding-inline:4px; white-space:nowrap; }
+.win-effort-trigger svg { width:14px; height:14px; }
+.hub-main .win-effort-trigger.is-persistent { color:#6d28d9; background:#8b5cf616; }
+:root.dark .hub-main .win-effort-trigger.is-persistent { color:#c4b5fd; }
+.hub-main .agent-composer-controls:has(.win-effort-trigger) .win-model-trigger { flex-basis:60px; }
+.hub-main .agent-composer-controls:has(.win-effort-trigger)>.agent-create { margin-left:auto; }
 .win-model-dialog[open] { max-height:min(78dvh,580px); gap:10px; }
 .win-model-dialog header,.win-model-dialog header>div { min-width:0; }
 .win-model-dialog input { flex:none; width:100%; }
@@ -2553,6 +2559,8 @@
 @media (max-width:520px) {
   .hub-main .agent-composer-controls:has(.win-model-trigger)>.hub-link { padding-inline:5px; font-size:13px; }
   .hub-main .agent-composer-controls:has(.win-model-trigger)>.agent-create { padding:10px 13px; }
+  .hub-main .agent-composer-controls:has(.win-effort-trigger.is-persistent) { column-gap:3px; }
+  .hub-main .agent-composer-controls:has(.win-effort-trigger.is-persistent)>.hub-link { padding-inline:2px; font-size:12px; }
 }
 :root.dark .windows-folder { background:#18181b; color:#e4e4e7; }
 .windows-tree summary { padding:7px; cursor:pointer; border-radius:8px; font-size:13px; }

@@ -4,7 +4,7 @@ export type UnknownAction = { id: string; hostId: string; deviceId: string; thre
 export type Registry = { hosts: Host[]; unknown: UnknownAction[] }
 
 export async function hub<T>(op: string, data: object = {}, signal?: AbortSignal): Promise<T> {
-  const write = ['pair','create','createWindows','windowsSpeed','windowsModel','interrupt','message','reply'].includes(op)
+  const write = ['pair','create','createWindows','windowsSpeed','windowsModel','windowsEffort','interrupt','message','reply'].includes(op)
   try {
     const res = await fetch('/hub-api/call', {
       method: 'POST', signal, cache: 'no-store', headers: { 'Content-Type': 'application/json' },
@@ -39,6 +39,8 @@ const errors: Record<string, string> = {
   REQUEST_IN_PROGRESS: '上一次操作尚未完成，请稍候。',
   MODEL_LIST_UNAVAILABLE: '无法读取 Windows 模型列表，请刷新后再试。',
   MODEL_NOT_AVAILABLE: 'Windows 已不再提供该模型，请重新打开模型列表。',
+  MODEL_CHANGED: 'Windows 当前模型已变化，请核对后重新选择思考强度。',
+  EFFORT_NOT_AVAILABLE: '当前 Windows 模型不支持该思考强度，请重新选择。',
   STANDARD_REQUIRED: '尚未确认标准速度，首条消息未发送。请先切换到标准速度。',
   IDENTITY_MISMATCH: 'Windows 设备身份或网络通道改变，请重新核验。',
   READ_REJECTED: 'Windows 无法读取该会话或队列，请刷新后再试。',

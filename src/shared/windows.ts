@@ -1,3 +1,5 @@
+import type { ReasoningEffort } from '../types/codex.js'
+
 // The ordinary Windows adapter accepts local drive paths only, never UNC/device paths.
 export function localDrivePath(value: string) {
   const path = value.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, '').replace(/\//g, '\\')
@@ -22,9 +24,13 @@ export type WindowsSpeed = 'standard' | 'fast'
 export type CreatedWindowsThread = { threadId: string; speed: WindowsSpeed | null }
 
 export type WindowsModels = {
-  models: Array<{ id: string; label: string }>
+  models: Array<{ id: string; label: string; efforts: ReasoningEffort[]; defaultEffort: ReasoningEffort | null }>
   current: string | null
+  effort: ReasoningEffort | null
 }
+
+export type WindowsModelChange = { model: string; effort?: ReasoningEffort | null }
+export type WindowsModelState = WindowsModelChange & { serviceTier?: string | null }
 
 export function windowsModelOf(view: { model?: string | null; controls?: { model?: string | null } | null }) {
   return view.controls?.model || view.model || null

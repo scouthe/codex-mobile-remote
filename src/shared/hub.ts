@@ -57,7 +57,7 @@ export const pending = z.object({
 })
 export const meta = z.object({
   model: z.string().nullish(),
-  controls: z.object({ model: z.string().nullish(), serviceTier: z.string().nullish() }).nullish(),
+  controls: z.object({ model: z.string().nullish(), effort: z.string().nullish(), serviceTier: z.string().nullish() }).nullish(),
   live: z.boolean().optional(), desktopManaged: z.boolean().optional(), headless: z.boolean().optional(),
   viewerRole: role.optional(),
   threadId, title: z.string().nullish(), runtime: z.string().nullish(), requests: z.array(pending).optional(),
